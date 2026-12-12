@@ -1,0 +1,167 @@
+.brand img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+}
+body[data-design="fieldguide"] .brand {
+  padding: 0;
+  gap: 7px;
+  font-size: 22px;
+}
+.sidenav > small {
+  padding: 0 12px 8px;
+}
+.sidenav button {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.welcome {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 34px clamp(24px, 4vw, 70px);
+  background: #e7ecdf;
+  border-radius: 16px;
+  min-height: 310px;
+}
+.welcome img {
+  width: 34%;
+  max-width: 315px;
+  filter: drop-shadow(0 12px 10px #32462b25);
+}
+.welcome small {
+  color: #52694c;
+  letter-spacing: 2px;
+}
+body[data-design="fieldguide"] .welcome h1 {
+  font-size: clamp(42px, 5.1vw, 84px);
+  margin: 12px 0;
+}
+.welcome p {
+  max-width: 380px;
+  font-size: 16px;
+  color: #455745;
+}
+.welcome .line {
+  justify-content: start;
+  margin-top: 26px;
+}
+.welcome button {
+  font-size: 14px;
+  padding: 12px 18px;
+}
+.savedHeading {
+  margin: 42px 0 18px;
+}
+.savedHeading h2 {
+  font: normal 30px Georgia;
+}
+.saved {
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 25px;
+  padding: 14px 0;
+}
+.openSaved {
+  flex: 1;
+  justify-content: start;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  padding: 12px;
+  gap: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.openSaved b {
+  font: normal 22px Georgia;
+}
+.openSaved svg {
+  width: 27px;
+  height: 27px;
+  color: var(--accent);
+}
+.openSaved em,
+.saved time,
+.src em {
+  display: block;
+  font: normal 13px "Segoe UI";
+  color: var(--sub);
+  margin-top: 5px;
+}
+.minis {
+  display: flex;
+  align-items: center;
+  width: 97px;
+  flex: none;
+}
+.minis canvas {
+  width: 42px;
+  transform: rotate(-7deg);
+}
+.minis canvas + canvas {
+  margin-left: -16px;
+  transform: translateY(-4px);
+}
+.minis canvas:last-child {
+  transform: rotate(7deg);
+}
+.sample .openSaved > svg {
+  margin-left: auto;
+}
+#sources {
+  margin-top: 24px;
+}
+.src {
+  border-top: 1px solid var(--border);
+  padding: 15px 0;
+  max-height: 360px;
+}
+.src summary {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.src em {
+  margin-left: auto;
+}
+.src > div {
+  padding: 18px 30px 0;
+}
+.src button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.src li {
+  padding: 5px;
+}
+@media (max-width: 780px) {
+  .welcome {
+    flex-direction: column-reverse;
+    align-items: start;
+  }
+  .welcome img {
+    width: 130px;
+  }
+  .saved {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .saved time {
+    display: none;
+  }
+  .openSaved {
+    padding: 6px;
+    gap: 10px;
+  }
+  .openSaved b {
+    font-size: 18px;
+  }
+}
+body[data-design="fieldguide"] main {
+  align-self: start;
+}
