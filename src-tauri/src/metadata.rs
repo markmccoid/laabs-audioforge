@@ -1,0 +1,435 @@
+use crate::engine::process::command;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BookMetadata {
+    title: String,
+    author: String,
+    genre: String,
+    narrator: String,
+    year: String,
+    duration: f64,
+    chapter_count: usize,
+    cover: Option<String>,
+    cover_source: Option<&'static str>,
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    #[serde(default)]
+    format: TagsAndDuration,
+    #[serde(default)]
+    streams: Vec<Stream>,
+    #[serde(default)]
+    chapters: Vec<serde::de::IgnoredAny>,
+}
+
+#[derive(Default, Deserialize)]
+struct TagsAndDuration {
+    duration: Option<String>,
+    #[serde(default)]
+    tags: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Stream {
+    index: u32,
+    codec_type: Option<String>,
+    #[serde(default)]
+    disposition: Disposition,
+    #[serde(flatten)]
+    info: TagsAndDuration,
+}
+
+#[derive(Default, Deserialize)]
+struct Disposition {
+    #[serde(default)]
+    attached_pic: u8,
+}
+
+#[tauri::command]
+pub async fn inspect_book(files: Vec<String>) -> Result<BookMetadata, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect(&files))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn inspect(files: &[String]) -> Result<BookMetadata, String> {
+    if files.is_empty() {
+        return Err("Add at least one audio file to inspect.".into());
+    }
+
+    let mut metadata = BookMetadata::default();
+    let mut album = String::new();
+    for file in files {
+        let path =
+            std::path::absolute(file).map_err(|error| format!("Could not read {file}: {error}"))?;
+        let probe = probe(&path)?;
+        let audio = probe
+            .streams
+            .iter()
+            .find(|stream| stream.codec_type.as_deref() == Some("audio"))
+            .ok_or_else(|| format!("{} does not contain audio.", path.display()))?;
+
+        let tags = [&probe.format.tags, &audio.info.tags];
+        fill_tag(&mut metadata.title, &tags, &["title"]);
+        fill_tag(&mut album, &tags, &["album"]);
+        fill_tag(
+            &mut metadata.author,
+            &tags,
+            &["author", "album_artist", "albumartist", "artist"],
+        );
+        fill_tag(&mut metadata.genre, &tags, &["genre"]);
+        fill_tag(
+            &mut metadata.narrator,
+            &tags,
+            &[
+                "narrator",
+                "narrated_by",
+                "narrated by",
+                "performer",
+                "composer",
+            ],
+        );
+        fill_tag(&mut metadata.year, &tags, &["year", "date"]);
+        metadata.duration += [
+            audio.info.duration.as_deref(),
+            probe.format.duration.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|duration| duration.parse::<f64>().ok())
+        .find(|duration| duration.is_finite() && *duration > 0.0)
+        .unwrap_or_default();
+        metadata.chapter_count += probe.chapters.len();
+        if metadata.cover.is_none() {
+            metadata.cover = probe
+                .streams
+                .iter()
+                .filter(|stream| {
+                    stream.codec_type.as_deref() == Some("video")
+                        && stream.disposition.attached_pic == 1
+                })
+                .find_map(|stream| thumbnail(&path, &format!("0:{}", stream.index)));
+            if metadata.cover.is_some() {
+                metadata.cover_source = Some("embedded");
+            }
+        }
+    }
+
+    if files.len() > 1 || metadata.title.is_empty() {
+        metadata.title = album;
+    }
+    if let Some(year) = metadata.year.get(..4) {
+        if year.bytes().all(|byte| byte.is_ascii_digit()) {
+            metadata.year.truncate(4);
+        }
+    }
+    if metadata.cover.is_none() {
+        metadata.cover = sidecar_candidates(files)
+            .iter()
+            .find_map(|path| thumbnail(path, "0:v:0"));
+        if metadata.cover.is_some() {
+            metadata.cover_source = Some("folder");
+        }
+    }
+    Ok(metadata)
+}
+
+fn fill_tag(target: &mut String, tags: &[&BTreeMap<String, String>], names: &[&str]) {
+    if !target.is_empty() {
+        return;
+    }
+    if let Some(value) = names.iter().find_map(|name| {
+        tags.iter().find_map(|tags| {
+            tags.iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+                .find(|value| !value.is_empty())
+        })
+    }) {
+        target.push_str(value);
+    }
+}
+
+fn probe(path: &Path) -> Result<Probe, String> {
+    let output = command("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=index,codec_type,duration:stream_disposition=attached_pic:stream_tags:format=duration:format_tags:chapter=id",
+            "-of",
+            "json",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(path)
+        .output()
+        .map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                "Could not find FFprobe. Install FFmpeg and make sure it is on PATH.".into()
+            } else {
+                format!("Could not start FFprobe: {error}")
+            }
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "Could not read {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("Could not read metadata for {}: {error}", path.display()))
+}
+
+fn thumbnail(path: &Path, stream: &str) -> Option<String> {
+    let output = command("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-filter_threads",
+            "1",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map",
+            stream,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=384:384:force_original_aspect_ratio=decrease",
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            "4",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    if output.status.success() && output.stdout.starts_with(&[0xFF, 0xD8]) {
+        Some(format!(
+            "data:image/jpeg;base64,{}",
+            STANDARD.encode(output.stdout)
+        ))
+    } else {
+        None
+    }
+}
+
+pub fn sidecar_cover(files: &[String]) -> Option<PathBuf> {
+    sidecar_candidates(files).into_iter().next()
+}
+
+fn sidecar_candidates(files: &[String]) -> Vec<PathBuf> {
+    let mut folders = BTreeMap::<PathBuf, (usize, HashSet<String>)>::new();
+    for (index, file) in files.iter().enumerate() {
+        let Ok(path) = std::path::absolute(file) else {
+            continue;
+        };
+        if let (Some(folder), Some(stem)) = (path.parent(), path.file_stem()) {
+            folders
+                .entry(folder.to_owned())
+                .or_insert_with(|| (index, HashSet::new()))
+                .1
+                .insert(stem.to_string_lossy().to_lowercase());
+        }
+    }
+
+    let common = folders.keys().next().and_then(|first| {
+        first
+            .ancestors()
+            .find(|folder| {
+                folder.parent().is_some() && folders.keys().all(|path| path.starts_with(folder))
+            })
+            .map(Path::to_owned)
+    });
+    if let Some(folder) = &common {
+        folders.entry(folder.clone()).or_default();
+    }
+
+    let mut candidates = Vec::new();
+    for (folder, (index, stems)) in folders {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        let folder_name = folder
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase());
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let extension = path.extension().and_then(|value| value.to_str());
+            if !extension.is_some_and(|extension| {
+                ["jpg", "jpeg", "png", "webp"]
+                    .iter()
+                    .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+            }) || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            let priority = if stems.contains(&stem) {
+                0
+            } else {
+                match stem.as_str() {
+                    "cover" => 1,
+                    name if Some(name) == folder_name.as_deref() => 2,
+                    "folder" => 3,
+                    "front" => 4,
+                    "artwork" => 5,
+                    _ => continue,
+                }
+            };
+            candidates.push((priority, Some(&folder) != common.as_ref(), index, path));
+        }
+    }
+    candidates.sort_unstable();
+    candidates.into_iter().map(|(_, _, _, path)| path).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_case_insensitive_tags_in_preference_order() {
+        let format = BTreeMap::from([
+            ("ARTIST".into(), "Performer".into()),
+            ("ALBUM_ARTIST".into(), "  ".into()),
+        ]);
+        let audio = BTreeMap::from([("album_artist".into(), " Author ".into())]);
+        let mut author = String::new();
+        fill_tag(&mut author, &[&format, &audio], &["album_artist", "artist"]);
+        assert_eq!(author, "Author");
+    }
+
+    #[test]
+    fn matches_sidecar_stems_and_parent_folder_covers() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = temp.path().join("Disc 1");
+        let second = temp.path().join("Disc 2");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let files = [
+            first.join("Chäpter One.mp3"),
+            second.join("Chapter Two.mp3"),
+        ]
+        .map(|path| path.to_string_lossy().into_owned());
+        let matching = first.join("CHÄPTER ONE.PNG");
+        let cover = temp.path().join("COVER.JpG");
+        for path in [
+            &matching,
+            &cover,
+            &second.join("Other Book.jpeg"),
+            &first.join("front.webp"),
+        ] {
+            fs::write(path, []).unwrap();
+        }
+        assert_eq!(sidecar_cover(&files), Some(matching.clone()));
+        fs::remove_file(matching).unwrap();
+        assert_eq!(sidecar_cover(&files), Some(cover));
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg and FFprobe on PATH"]
+    fn inspect_multiple_tracks_and_folder_art() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for name in ["Opening", "Closing"] {
+            let path = temp.path().join(format!("{name}.flac"));
+            let status = command("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=duration=1",
+                    "-metadata",
+                    "album=Recorded Book",
+                    "-metadata",
+                    &format!("title={name}"),
+                ])
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            files.push(path.to_string_lossy().into_owned());
+        }
+        let status = command("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:s=512x512",
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+                "-update",
+                "1",
+            ])
+            .arg(temp.path().join("Cover.jpg"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let data = inspect(&files).unwrap();
+        assert_eq!(data.title, "Recorded Book");
+        assert_eq!(data.chapter_count, 0);
+        assert!((data.duration - 2.0).abs() < 0.1);
+        assert_eq!(data.cover_source, Some("folder"));
+        assert!(data
+            .cover
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[test]
+    #[ignore = "requires AUDIOFORGE_SAMPLE_DIR with the sample books and FFmpeg on PATH"]
+    fn inspect_real_audiobook() {
+        let root = std::env::var("AUDIOFORGE_SAMPLE_DIR").unwrap();
+        let book = crate::library::collect_book_files(root)
+            .unwrap()
+            .into_iter()
+            .find(|file| {
+                file.ends_with("The Fourth Phase of Water Beyond Solid, Liquid, and Vapor.m4b")
+            })
+            .expect("The Fourth Phase of Water sample should be present");
+        let data = serde_json::to_value(inspect(&[book]).unwrap()).unwrap();
+        assert_eq!(
+            data["title"],
+            "The Fourth Phase of Water: Beyond Solid, Liquid, and Vapor"
+        );
+        assert_eq!(data["author"], "Gerald H. Pollack");
+        assert_eq!(data["narrator"], "Keith Sellon-Wright");
+        assert_eq!(data["year"], "2019");
+        assert_eq!(data["genre"], "Audiobook");
+        assert_eq!(data["chapterCount"], 19);
+        assert!((data["duration"].as_f64().unwrap() - 41_286.10).abs() < 1.0);
+        assert_eq!(data["coverSource"], "embedded");
+        assert!(data["cover"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,/9j/"));
+    }
+}

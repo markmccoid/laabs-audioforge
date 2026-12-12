@@ -1,0 +1,203 @@
+// Keep decoded artwork out of project snapshots. Visible books get priority.
+const thumbnails = new Map();
+const inspections = new WeakMap();
+const readErrors = new WeakMap();
+const inspected = new WeakSet();
+const readQueue = [];
+let activeReads = 0;
+let refreshTimer;
+
+function scheduleRead(book, priority = false) {
+  if (
+    readErrors.has(book) ||
+    (inspected.has(book) && (!book.tags?.coverSource || thumbnails.has(book)))
+  )
+    return Promise.resolve();
+  if (inspections.has(book)) {
+    if (priority) {
+      const index = readQueue.findIndex((entry) => entry.book === book);
+      if (index > 0) readQueue.unshift(...readQueue.splice(index, 1));
+    }
+    return inspections.get(book);
+  }
+  const pending = new Promise((resolve) => {
+    const entry = { book, resolve };
+    if (priority) readQueue.unshift(entry);
+    else readQueue.push(entry);
+  });
+  inspections.set(book, pending);
+  runReads();
+  return pending;
+}
+
+function runReads() {
+  while (activeReads < 3 && readQueue.length) {
+    const { book, resolve } = readQueue.shift();
+    activeReads++;
+    inspectSource(book)
+      .catch((error) => readErrors.set(book, errorMessage(error)))
+      .finally(() => {
+        activeReads--;
+        inspections.delete(book);
+        resolve();
+        runReads();
+        if (book === current() && view === "book") render();
+        else if (view === "library" && books[book.id] === book) {
+          // Throttle rendering so long scans show progress while other books load.
+          if (!refreshTimer)
+            refreshTimer = setTimeout(() => {
+              refreshTimer = null;
+              if (view === "library") refresh();
+            }, 160);
+        }
+      });
+  }
+}
+
+async function inspectSource(book) {
+  if (!Array.isArray(book.companions)) {
+    Object.assign(
+      book,
+      await invoke("book_extras", {
+        files: book.files,
+        folder: book.folderSource ? book.folder : null,
+      }),
+    );
+  }
+  const { cover, ...tags } = await invoke("inspect_book", {
+    files: book.files,
+  });
+  if (cover) {
+    if (thumbnails.size >= 80)
+      thumbnails.delete(thumbnails.keys().next().value);
+    thumbnails.set(book, cover);
+  }
+  if (!book.editedTitle)
+    book.title = tags.title || book.originalTitle || book.title;
+  book.tags = tags;
+  if (
+    book.files.length === 1 &&
+    book.detected === "Embedded" &&
+    !tags.chapterCount
+  ) {
+    book.detected = "One per file";
+    book.chapter = book.detected;
+  }
+  inspected.add(book);
+  const destination = output(book);
+  if (destination && books[book.id] === book) {
+    const key = pathKey(destination);
+    try {
+      const found = await findExisting([destination]);
+      if (output(book) === destination) {
+        if (found.has(key)) existing.add(key);
+        else existing.delete(key);
+      }
+    } catch {
+      // Review rechecks destinations and reports inaccessible drives.
+    }
+  }
+}
+
+function showDetails(book) {
+  const tags = book.tags;
+  if (readErrors.has(book))
+    return (
+      '<p class="form-error">' +
+      escapeText(readErrors.get(book)) +
+      "</p>" +
+      button("retry:" + book.id, "Retry")
+    );
+  if (!tags) return "<p>Reading audio tags…</p>";
+  const duration = Math.round(tags.duration / 60);
+  const facts = [
+    duration ? Math.floor(duration / 60) + "h " + (duration % 60) + "m" : "",
+    book.year ?? tags.year,
+    tags.chapterCount ? count(tags.chapterCount, "embedded chapter") : "",
+    tags.coverSource === "embedded"
+      ? "Embedded artwork"
+      : tags.coverSource === "folder"
+        ? "Folder artwork"
+        : "",
+  ];
+  return (
+    "<p>" +
+    escapeText(facts.filter(Boolean).join(" · ")) +
+    "</p>" +
+    ((book.narrator ?? tags.narrator)
+      ? "<p>Read by " + escapeText(book.narrator ?? tags.narrator) + "</p>"
+      : "")
+  );
+}
+
+function companionList(book) {
+  if (!book.companions?.length) return "";
+  return (
+    '<section class="documents"><h3>Companion files</h3>' +
+    book.companions
+      .map(
+        (file) =>
+          '<div class="track"><small>' +
+          escapeText(file.split(".").pop().toUpperCase()) +
+          '</small><span title="' +
+          escapeText(file) +
+          '">' +
+          escapeText(relativePath(file, book.folder)) +
+          "</span></div>",
+      )
+      .join("") +
+    "</section>"
+  );
+}
+
+function historyPanel(book) {
+  const history = book.history;
+  if (!history) return "";
+  return (
+    '<section class="history"><h3>Converted with LAABS</h3><p>' +
+    escapeText(
+      [
+        new Date(history.convertedAt).toLocaleDateString(),
+        history.format?.toUpperCase(),
+        history.title,
+        history.author,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    ) +
+    "</p><small>RECORDED OUTPUT</small><p>" +
+    escapeText(history.outputPath) +
+    "</p><p>Bulk conversion skips this book. Review it individually to convert it again.</p></section>"
+  );
+}
+
+// Prepare only eligible sources before taking a queue snapshot. Closing the
+// dialog stops scheduling more probes and leaves ongoing reads useful.
+async function prepareReview(session) {
+  const pending = session.list.filter(
+    (b) =>
+      b.on &&
+      !(session.mode === "review" && groupOf(b)?.disabled) &&
+      !(b.history && session.mode !== "singleReview") &&
+      !inspected.has(b),
+  );
+  if (!pending.length) return true;
+  modal("Reading book details", '<p id="readCount"></p>');
+  const counter = panel.querySelector("#readCount");
+  let done = 0;
+  counter.textContent = "Checking " + count(pending.length, "book") + "…";
+  const active = () =>
+    reviewing === session && panel.open && counter.isConnected;
+  const worker = async () => {
+    while (active() && pending.length) {
+      const book = pending.shift();
+      await scheduleRead(book);
+      done++;
+      counter.textContent = done + " checked · " + pending.length + " waiting";
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (!active()) return false;
+  panel.close();
+  return true;
+}

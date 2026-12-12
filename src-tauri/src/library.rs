@@ -11,6 +11,10 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tempfile::{Builder, NamedTempFile};
 
+mod extras;
+use extras::ScanAssets;
+pub use extras::{book_extras, folder_book_extras, is_companion, Extras};
+
 #[derive(Debug, Serialize)]
 pub struct ScannedBook {
     source: String,
@@ -18,6 +22,8 @@ pub struct ScannedBook {
     folder: String,
     files: Vec<String>,
     chapter: &'static str,
+    #[serde(flatten)]
+    extras: Extras,
 }
 
 #[tauri::command]
@@ -30,30 +36,62 @@ pub async fn scan_library(
 }
 
 pub fn collect_book_files(root: String) -> Result<Vec<String>, String> {
+    collect_file_names(&root, is_audio)
+}
+
+pub fn list_documents(root: String) -> Result<Vec<String>, String> {
+    collect_file_names(&root, is_companion)
+}
+
+fn collect_file_names(root: &str, accepts: fn(&Path) -> bool) -> Result<Vec<String>, String> {
     let root = scan_root(Path::new(&root))?;
-    let mut files = walk_audio(&root)?;
+    let mut files = collect_paths(&root, accepts)?;
     sort_paths(&mut files);
     Ok(files.iter().map(|path| path_text(path)).collect())
+}
+
+fn collect_paths(root: &Path, accepts: fn(&Path) -> bool) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    walk_files(root, |path| {
+        if accepts(&path) {
+            files.push(path);
+        }
+    })?;
+    Ok(files)
 }
 
 fn scan(root: &Path, flat: &str, nested: &str) -> Result<Vec<ScannedBook>, String> {
     let root = scan_root(root)?;
     let mut books = Vec::new();
+    let mut assets = ScanAssets::default();
 
     for entry in read_folder(&root)?.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         let path = entry.path();
-        if kind.is_file() && is_audio(&path) {
-            books.push(file_book(path));
+        if kind.is_file() {
+            if is_audio(&path) {
+                books.push(file_book(path));
+            } else {
+                assets.record(path);
+            }
         } else if kind.is_dir() {
-            if let Ok(files) = walk_audio(&path) {
+            let mut files = Vec::new();
+            let result = walk_files(&path, |file| {
+                if is_audio(&file) {
+                    files.push(file);
+                } else {
+                    assets.record(file);
+                }
+            });
+            if result.is_ok() {
                 group_folder(path, files, flat, nested, &mut books);
             }
         }
     }
 
+    assets.attach_to(&mut books);
     books.sort_unstable_by(|(left, _), (right, _)| compare_paths(left, right));
     Ok(books.into_iter().map(|(_, book)| book).collect())
 }
@@ -76,9 +114,8 @@ fn read_folder(folder: &Path) -> Result<ReadDir, String> {
     fs::read_dir(folder).map_err(|error| format!("Could not read {}: {error}", folder.display()))
 }
 
-fn walk_audio(root: &Path) -> Result<Vec<PathBuf>, String> {
+fn walk_files(root: &Path, mut visit: impl FnMut(PathBuf)) -> Result<(), String> {
     let mut pending = vec![root.to_owned()];
-    let mut files = Vec::new();
     while let Some(folder) = pending.pop() {
         let entries = match read_folder(&folder) {
             Ok(entries) => entries,
@@ -92,12 +129,12 @@ fn walk_audio(root: &Path) -> Result<Vec<PathBuf>, String> {
             let path = entry.path();
             if kind.is_dir() {
                 pending.push(path);
-            } else if kind.is_file() && is_audio(&path) {
-                files.push(path);
+            } else if kind.is_file() {
+                visit(path);
             }
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -258,6 +295,7 @@ fn make_book(title: String, folder: &Path, mut files: Vec<PathBuf>) -> ScannedBo
         folder: path_text(folder),
         files: files.iter().map(|path| path_text(path)).collect(),
         chapter,
+        extras: Extras::default(),
     }
 }
 
@@ -558,6 +596,22 @@ mod tests {
         File::create(path).unwrap();
     }
 
+    fn marker(root: &Path, relative: &str, sources: &[&str], converted_at: &str) {
+        write_json(
+            &root.join(relative),
+            &json!({
+                "version": 1,
+                "convertedAt": converted_at,
+                "outputPath": r"Z:\unavailable\Converted.m4b",
+                "sourceFiles": sources,
+                "title": "Converted title",
+                "author": "Converted author",
+                "format": "m4b"
+            }),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn detects_discs_and_collections_with_natural_file_order() {
         let temp = tempfile::tempdir().unwrap();
@@ -632,6 +686,141 @@ mod tests {
     }
 
     #[test]
+    fn attaches_matching_markers_and_companions_in_one_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "Loose.m4b",
+            "loose.PDF",
+            "Other.m4b",
+            "Unrelated.epub",
+            "Folder/Book.part.m4b",
+            "Folder/Art.jpg",
+            "Folder/Documents/Guide.azw3",
+        ] {
+            touch(root, path);
+        }
+        let first = "2026-12-06T00:00:00.000Z";
+        let newest = "2026-12-07T00:00:00.000Z";
+        marker(root, "laab.json", &["Loose.m4b"], first);
+        marker(root, "Other.laab.json", &["Loose.m4b"], newest);
+        marker(root, "Folder/laab.json", &["Book.part.m4b"], first);
+        marker(
+            root,
+            "Folder/Book.part.laab.json",
+            &["Book.part.m4b"],
+            newest,
+        );
+
+        let books = scan(root, "One book per folder", "Separate books").unwrap();
+        let serialized = serde_json::to_value(books).unwrap();
+        assert_eq!(serialized[0]["title"], "Folder");
+        let folder_companions = serialized[0]["companions"].as_array().unwrap();
+        assert_eq!(folder_companions.len(), 1);
+        assert_eq!(
+            Path::new(folder_companions[0].as_str().unwrap()),
+            root.join("Folder/Documents/Guide.azw3")
+        );
+        assert_eq!(
+            serialized[0]["history"],
+            json!({
+                "convertedAt": newest,
+                "outputPath": r"Z:\unavailable\Converted.m4b",
+                "title": "Converted title",
+                "author": "Converted author",
+                "format": "m4b"
+            })
+        );
+        assert_eq!(serialized[1]["title"], "Loose");
+        assert_eq!(
+            serialized[1]["companions"],
+            json!([path_text(&root.join("loose.PDF"))])
+        );
+        assert_eq!(serialized[1]["history"]["convertedAt"], first);
+        assert_eq!(serialized[2]["title"], "Other");
+        assert_eq!(serialized[2]["companions"], json!([]));
+        assert!(serialized[2]["history"].is_null());
+    }
+
+    #[test]
+    fn verifies_the_full_unordered_source_file_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let relative = [
+            "Book/CD 1/Track.mp3",
+            "Book/CD 2/Track.mp3",
+            "Book/Final.mp3",
+        ];
+        let files: Vec<_> = relative
+            .iter()
+            .map(|file| {
+                touch(root, file);
+                path_text(&root.join(file))
+            })
+            .collect();
+        let converted_at = "2026-12-07T00:00:00.000Z";
+        for incorrect in [
+            vec!["Track.mp3", "Final.mp3"],
+            vec!["Track.mp3", "Final.mp3", "Final.mp3"],
+            vec!["Track.mp3", "Track.mp3", "Renamed.mp3"],
+            vec!["Track.mp3", "Track.mp3", "Final.mp3", "Extra.mp3"],
+        ] {
+            marker(root, "Book/laab.json", &incorrect, converted_at);
+            assert!(book_extras(&files).history.is_none());
+        }
+        marker(
+            root,
+            "Book/laab.json",
+            &["Track.mp3", "Final.mp3", "Track.mp3"],
+            converted_at,
+        );
+        assert!(book_extras(&files).history.is_some());
+    }
+
+    #[test]
+    fn explicit_folder_and_loose_file_discover_their_own_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "Book/Disc 1/Audio.m4b",
+            "Book/Disc 1/AUDIO.MOBI",
+            "Book/Disc 1/Other.pdf",
+            "Book/Notes.epub",
+            "Another book/Notes.docx",
+        ] {
+            touch(root, path);
+        }
+        let files = vec![path_text(&root.join("Book/Disc 1/Audio.m4b"))];
+        let converted_at = "2026-12-07T00:00:00.000Z";
+        marker(root, "Book/laab.json", &["Audio.m4b"], converted_at);
+
+        let loose = book_extras(&files);
+        assert_eq!(
+            loose.companions.iter().map(Path::new).collect::<Vec<_>>(),
+            [root.join("Book/Disc 1/AUDIO.MOBI")]
+        );
+        assert!(loose.history.is_none());
+
+        let folder = folder_book_extras(&files, &root.join("Book"));
+        assert_eq!(
+            folder.companions.iter().map(Path::new).collect::<Vec<_>>(),
+            [
+                root.join("Book/Disc 1/AUDIO.MOBI"),
+                root.join("Book/Disc 1/Other.pdf"),
+                root.join("Book/Notes.epub"),
+            ]
+        );
+        assert_eq!(
+            list_documents(path_text(&root.join("Book"))).unwrap(),
+            folder.companions
+        );
+        assert!(folder.history.is_some());
+        assert!(folder_book_extras(&files, &root.join("Another book"))
+            .companions
+            .is_empty());
+    }
+
+    #[test]
     fn scans_configured_sample_library() {
         let Some(root) = std::env::var_os("AUDIOFORGE_SAMPLE_DIR") else {
             return;
@@ -643,16 +832,28 @@ mod tests {
         )
         .unwrap();
         let files = books.iter().map(|book| book.files.len()).sum::<usize>();
+        let histories = books
+            .iter()
+            .filter(|book| book.extras.history.is_some())
+            .count();
+        let companions = books
+            .iter()
+            .map(|book| book.extras.companions.len())
+            .sum::<usize>();
         println!(
-            "Scanned {} books across {} audio files.",
-            books.len(),
-            files
+            "Scanned {} books across {files} audio files with {histories} conversion records and {companions} companions.",
+            books.len()
         );
         assert!(!books.is_empty());
         assert!(files > 0);
         assert!(books.iter().all(|book| {
             Path::new(&book.folder).is_absolute()
                 && book.files.iter().all(|file| Path::new(file).is_absolute())
+                && book
+                    .extras
+                    .companions
+                    .iter()
+                    .all(|file| Path::new(file).is_absolute())
         }));
     }
 

@@ -271,3 +271,60 @@ dialog details p {
     display: none;
   }
 }
+
+.art {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  aspect-ratio: 1;
+  border-radius: 5px;
+  box-shadow: 0 4px 12px #14291e22;
+}
+.shelf .art {
+  margin-bottom: 14px;
+}
+.shelf canvas {
+  aspect-ratio: 1;
+  object-fit: contain;
+  background: var(--light);
+}
+.table .art {
+  width: 38px;
+  flex: none;
+}
+.history,
+.documents {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.history h3,
+.documents h3 {
+  font: 20px Georgia;
+  margin: 0 0 8px;
+}
+.history p {
+  margin: 7px 0;
+}
+.badge.prior {
+  color: #23536c;
+  background: #dcebf0;
+}
+.badge[data-state="Unavailable"] {
+  color: #963414;
+  background: #ffe0c7;
+}
+.src .documents {
+  margin-top: 14px;
+}
+.src summary em {
+  flex-shrink: 0;
+  max-width: 45%;
+  overflow-wrap: anywhere;
+}
+.documents small {
+  min-width: 48px;
+  color: var(--accent);
+}
+.documents span {
+  overflow-wrap: anywhere;
+}

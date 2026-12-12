@@ -48,6 +48,7 @@ const DEFAULTS = {
   genre: "",
   flat: "One book per folder",
   nested: "Detect discs and collections",
+  copyCompanions: false,
   resume: false,
   lastId: "",
 };
@@ -91,6 +92,7 @@ let trackPage = 0,
   sourceQuery = "",
   sourceLimit = 40,
   loading = "";
+let unassignedDocuments = [];
 let existing = new Set(),
   selected = new Set();
 const jobs = [];
@@ -114,15 +116,23 @@ const groupOf = (b) =>
 const groupNames = () => ["Unassigned", ...groups.map((g) => g.name)];
 const scope = () =>
   books.filter((b) => group === "All books" || group === b.group);
-const settings = (b) => ({
-  ...prefs,
-  ...(b.id === -1 ? {} : library),
-  ...groupOf(b),
-  ...b.over,
-});
+const settings = (b) => {
+  const resolved = {
+    ...prefs,
+    ...(b.id === -1 ? {} : library),
+    ...groupOf(b),
+    ...b.over,
+  };
+  resolved.author ||= b.tags?.author || b.author || b.history?.author || "";
+  resolved.genre ||= b.tags?.genre || "";
+  return resolved;
+};
 const bookKey = (b) => b.key || `${activeId}:${b.id}`;
 
-function newBook({ title, files, folder, chapter, source }, id) {
+function newBook(
+  { title, files, folder, chapter, source, companions, history, folderSource },
+  id,
+) {
   const detected =
     chapter ||
     (files.length === 1 && /\.m4b$/i.test(files[0])
@@ -131,6 +141,10 @@ function newBook({ title, files, folder, chapter, source }, id) {
   return {
     id,
     source,
+    companions,
+    history,
+    folderSource,
+    originalTitle: title,
     key: crypto.randomUUID(),
     title,
     author: "",
@@ -176,7 +190,7 @@ function displayChapter(chapter) {
 }
 
 function chapterNames(b) {
-  if (settings(b).format === "MP3" || b.chapter === "Embedded") return [];
+  if (b.chapter === "Embedded") return [];
   return b.files.map((file) => {
     const track = stem(file);
     if (b.chapter !== "Disc folders") return track;
@@ -192,6 +206,8 @@ function status(b) {
     return job.status;
   if (job?.status === "Done" && pathKey(job.path) === pathKey(output(b)))
     return "Done";
+  if (readErrors.has(b)) return "Unavailable";
+  if (b.history) return "LAABS";
   if (existing.has(pathKey(output(b)))) return "Exists";
   if (job?.status === "Failed" || job?.status === "Cancelled")
     return job.status;
@@ -206,6 +222,9 @@ const colors = [
   ["#efc16f", "#6ba8a1", "#15565c", "#172c39"],
 ];
 function cover(b) {
+  if (b.on || view === "book") scheduleRead(b, view === "book");
+  if (thumbnails.has(b))
+    return '<img class="art" alt="" src="' + thumbnails.get(b) + '">';
   return `<canvas width="420" height="525" data-cover="${b.id}" aria-hidden="true"></canvas>`;
 }
 const coverCache = new Map();
@@ -348,7 +367,7 @@ function libraryView() {
   return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("review", "Review conversion", "next", "primary")}</div></header>
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
     <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
-    <select id="filter" aria-label="Status">${options(["All statuses", "Ready", "Exists", "Excluded", "Queued", "Converting", "Cancelled", "Failed", "Done"], filter)}</select>
+    <select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "Unavailable", "Exists", "Excluded", "Queued", "Converting", "Cancelled", "Failed", "Done"], filter)}</select>
     ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}${button("defaults", "Defaults", "settings")}</div><div id="results">${results()}</div>`;
 }
 
@@ -378,7 +397,10 @@ function results() {
         const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b><em>${escapeText(settings(b).author || "Unknown author")}</em></span></button>`;
         const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
         const chapters = `<button class="chap" data-do="options:${b.id}" title="${escapeText(displayChapter(b.chapter))}">${escapeText(grid ? displayChapter(b.chapter) : b.chapter)}</button>`;
-        const badge = `<span class="badge" data-state="${state}">${state}</span>`;
+        const badge =
+          state === "LAABS"
+            ? button("history:" + b.id, "LAABS ✓", "", "badge prior")
+            : `<span class="badge" data-state="${state}">${state}</span>`;
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
         return grid
           ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}</div><div class="shelf-controls">${badge}${picker}${edit}</div></article>`
@@ -401,7 +423,7 @@ function editor() {
   const s = settings(b);
   const tracks = b.files.slice(trackPage * 30, trackPage * 30 + 30);
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master">${cover(b)}<div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${s.format === "MP3" ? "MP3 output has no chapter markers" : escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}</div></div>
+    <div class="studio"><section class="content"><div class="master">${cover(b)}<div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
     <div class="summary"><h2>File order</h2>${button("options:" + b.id, "Metadata & chapters", "edit")}</div>
     ${tracks
       .map((file, j) => {
@@ -417,21 +439,41 @@ function editor() {
 
 function sourceRows() {
   const q = sourceQuery.trim().toLowerCase();
+  const otherFiles = unassignedDocuments.filter((path) =>
+    path.toLowerCase().includes(q),
+  );
   const rows = books.filter((b) =>
-    [b.folder, b.title, ...b.files].some((value) =>
+    [b.folder, b.title, ...b.files, ...(b.companions || [])].some((value) =>
       value.toLowerCase().includes(q),
     ),
   );
   return (
+    (otherFiles.length
+      ? '<section class="documents"><h3>Other books and documents</h3><p>These files are not assigned to an audiobook.</p>' +
+        otherFiles
+          .slice(0, sourceLimit)
+          .map(
+            (file) =>
+              '<div class="track"><small>' +
+              escapeText(file.split(".").pop().toUpperCase()) +
+              "</small><span>" +
+              escapeText(relativePath(file, originalFolder)) +
+              "</span></div>",
+          )
+          .join("") +
+        "</section>"
+      : "") +
     rows
       .slice(0, sourceLimit)
       .map(
         (b) =>
-          `<details class="src"><summary>${icon("folder")}<span>${escapeText(b.title)}</span><em>${count(b.files.length, "file")}</em></summary><div><p>${escapeText(b.folder)}</p>${button("edit:" + b.id, "Edit " + b.title, "edit")}<ol>${b.files.map((f) => '<li title="' + escapeText(f) + '">' + escapeText(relativePath(f, b.folder)) + "</li>").join("")}</ol></div></details>`,
+          `<details class="src" ${q ? "open" : ""}><summary>${icon("folder")}<span>${escapeText(b.title)}</span><em>${count(b.files.length, "audio file")}${b.companions?.length ? " · " + b.companions.map((f) => escapeText(f.split(".").pop().toUpperCase())).join(", ") : ""}</em></summary><div><p>${escapeText(b.folder)}</p>${button("edit:" + b.id, "Edit " + b.title, "edit")}<ol>${b.files.map((f) => '<li title="' + escapeText(f) + '">' + escapeText(relativePath(f, b.folder)) + "</li>").join("")}</ol>${companionList(b)}</div></details>`,
       )
       .join("") +
-    (rows.length > sourceLimit ? button("more", "Show more") : "") +
-    (rows.length ? "" : "<p>No matching files.</p>")
+    (Math.max(rows.length, otherFiles.length) > sourceLimit
+      ? button("more", "Show more")
+      : "") +
+    (rows.length || otherFiles.length ? "" : "<p>No matching files.</p>")
   );
 }
 
@@ -530,11 +572,15 @@ function settingsForm(type, b, bookshelf) {
     : inherited.destination || "No default folder selected";
   const metadata = b
     ? field("title", "Title", b.title) +
+      field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) +
+      field("year", "Year", b.year ?? b.tags?.year) +
       '<label>Chapter source<select name="chapter">' +
       [
         "One per file",
         ...(b.detected === "Disc folders" ? ["Disc folders"] : []),
-        ...(b.files.length === 1 ? ["Embedded"] : []),
+        ...(b.tags?.chapterCount || b.chapter === "Embedded"
+          ? ["Embedded"]
+          : []),
       ]
         .map(
           (mode) =>
@@ -570,6 +616,11 @@ function settingsForm(type, b, bookshelf) {
     choice("pattern", "File naming", ["Author / Title", "Title"]) +
     (app
       ? check(
+          "copyCompanions",
+          "Copy companion books beside converted audio",
+          prefs.copyCompanions,
+        ) +
+        check(
           "resume",
           "Reopen the last saved library at startup",
           prefs.resume,
@@ -617,6 +668,7 @@ function settingsForm(type, b, bookshelf) {
           conversionFields.map((key) => [key, DEFAULTS[key]]),
         ),
         ...values,
+        copyCompanions: Boolean(data.copyCompanions),
         resume: Boolean(data.resume),
         flat: data.flat,
         nested: data.nested,
@@ -627,7 +679,12 @@ function settingsForm(type, b, bookshelf) {
       Object.assign(target, values);
       if (bookshelf) bookshelf.disabled = Boolean(data.disabled);
       if (b) {
+        if (b.title !== data.title.trim()) b.editedTitle = true;
         b.title = data.title.trim();
+        for (const key of ["narrator", "year"]) {
+          if (data[key].trim() === (b.tags?.[key] || "")) delete b[key];
+          else b[key] = data[key].trim();
+        }
         b.chapter = data.chapter;
         if (data.group) {
           b.group = data.group;
@@ -638,6 +695,10 @@ function settingsForm(type, b, bookshelf) {
     }
     await refreshExisting();
   });
+  if (b) {
+    for (const key of ["author", "genre"])
+      panel.querySelector("[name=" + key + "]").placeholder = inherited[key];
+  }
   const source = panel.querySelector("[name=source]");
   const updateDestination = () => {
     for (const element of panel.querySelectorAll(".path-picker button"))
@@ -692,7 +753,6 @@ async function action(key, arg, element) {
       return;
     case "home":
     case "library":
-    case "sources":
     case "book":
     case "queue":
       reviewing = null;
@@ -705,6 +765,26 @@ async function action(key, arg, element) {
         if (view !== key) return;
       }
       break;
+    case "sources": {
+      const libraryBooks = books;
+      view = "sources";
+      editing = null;
+      reviewing = null;
+      unassignedDocuments = [];
+      render();
+      const documents = await invoke("list_documents", {
+        root: originalFolder,
+      });
+      if (view !== "sources" || libraryBooks !== books) return;
+      const assigned = new Set(
+        books.flatMap((book) => book.companions || []).map(pathKey),
+      );
+      unassignedDocuments = documents.filter(
+        (file) => !assigned.has(pathKey(file)),
+      );
+      if (unassignedDocuments.length) $("#sources").innerHTML = sourceRows();
+      return;
+    }
     case "edit":
       editing = b;
       view = "book";
@@ -732,7 +812,21 @@ async function action(key, arg, element) {
       await saveLibrary();
       notify("Library saved.");
       return;
+    case "retry":
+      readErrors.delete(b);
+      await scheduleRead(b, true);
+      return;
+    case "history":
+      modal(
+        "Conversion history",
+        historyPanel(b) + button("historyEdit:" + b.id, "Open book", "book"),
+      );
+      return;
+    case "historyEdit":
+      panel.close();
+      return action("edit", arg);
     case "options":
+      await scheduleRead(b, true);
       settingsForm("book", b);
       return;
     case "settings":

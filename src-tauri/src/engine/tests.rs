@@ -51,8 +51,11 @@ fn request(files: &[&Path], output: &Path, chapter_names: &[&str]) -> Conversion
         title: "The Book = #1".into(),
         author: "Ana & Co.".into(),
         genre: "Fiction".into(),
+        narrator: String::new(),
+        year: String::new(),
         quality: "Adaptive · Balanced".into(),
         chapters: chapter_names.iter().map(|title| (*title).into()).collect(),
+        companions: Vec::new(),
     }
 }
 
@@ -161,24 +164,133 @@ fn writes_mp3_tags_and_custom_chapter_names() {
     assert_no_workspace(directory.path());
 }
 
+fn picture(path: &Path, size: &str) {
+    ffmpeg_sample(
+        path,
+        &format!("color=c=navy:s={size}"),
+        &["-frames:v", "1", "-update", "1", "-threads:v", "1"],
+    );
+}
+
+#[test]
+fn preserves_embedded_cover_narrator_and_year_in_both_formats() {
+    let (directory, first) = one_source();
+    let cover = directory.path().join("embedded picture.png");
+    let source = directory.path().join("With cover.m4b");
+    picture(&cover, "40x24");
+    picture(&directory.path().join("Cover.jpg"), "80x48");
+    ffmpeg_sample(
+        &source,
+        "sine=duration=1",
+        &[
+            "-i",
+            cover.to_str().unwrap(),
+            "-map",
+            "0:a:0",
+            "-map",
+            "1:v:0",
+            "-c:a",
+            "aac",
+            "-c:v",
+            "copy",
+            "-disposition:v:0",
+            "attached_pic",
+            "-f",
+            "ipod",
+        ],
+    );
+    for (extension, narrator_tag) in [("m4b", "composer"), ("mp3", "narrator")] {
+        let output = directory.path().join(format!("Book.{extension}"));
+        let mut job = request(&[&first, &source], &output, &[]);
+        job.narrator = "Rae Reader".into();
+        job.year = "2025".into();
+        convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+        let media = inspect(&output);
+        let streams = media["streams"].as_array().unwrap();
+        let art = streams
+            .iter()
+            .find(|stream| stream["codec_type"] == "video")
+            .unwrap();
+        assert_eq!(art["disposition"]["attached_pic"], 1);
+        assert_eq!(art["codec_name"], "png");
+        assert_eq!(art["width"], 40);
+        assert_eq!(art["height"], 24);
+        assert_eq!(media["format"]["tags"][narrator_tag], "Rae Reader");
+        assert_eq!(media["format"]["tags"]["date"], "2025");
+        assert_eq!(media["chapters"].as_array().unwrap().len(), 2);
+        assert!(chapter_time(&media["format"], "duration") > 1.9);
+    }
+    assert_no_workspace(directory.path());
+}
+
+#[test]
+fn embeds_sidecar_art_and_keeps_existing_companions() {
+    let (directory, source) = one_source();
+    let sidecar = directory.path().join("Cover.webp");
+    picture(&sidecar, "36x24");
+    let supplement = directory.path().join("Supplement.pdf");
+    let guide = directory.path().join("Guide.pdf");
+    fs::write(&supplement, b"supplement").unwrap();
+    fs::write(&guide, b"source guide").unwrap();
+    let destination = directory.path().join("Exports");
+    fs::create_dir(&destination).unwrap();
+    let output = destination.join("Book.m4b");
+    let mut job = request(&[&source], &output, &[]);
+    job.companions = [&supplement, &guide, &supplement]
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let existing = destination.join("Guide.pdf");
+    convert(job, &AtomicBool::new(false), |percent| {
+        if percent == 45 {
+            fs::write(&existing, b"existing guide").unwrap();
+        }
+    })
+    .unwrap();
+
+    let media = inspect(&output);
+    let streams = media["streams"].as_array().unwrap();
+    let art = streams
+        .iter()
+        .find(|stream| stream["codec_type"] == "video")
+        .unwrap();
+    assert_eq!(art["disposition"]["attached_pic"], 1);
+    assert_eq!(art["codec_name"], "mjpeg");
+    assert_eq!(art["width"], 36);
+    assert_eq!(
+        fs::read(destination.join("Supplement.pdf")).unwrap(),
+        b"supplement"
+    );
+    assert_eq!(fs::read(existing).unwrap(), b"existing guide");
+    assert_eq!(fs::read(guide).unwrap(), b"source guide");
+    assert!(sidecar.is_file());
+    assert_no_workspace(&destination);
+}
+
 #[test]
 fn destination_created_during_conversion_is_preserved() {
     let (directory, source) = one_source();
-    let output = directory.path().join("Existing.m4b");
-    let error = convert(
-        request(&[&source], &output, &[]),
-        &AtomicBool::new(false),
-        |percent| {
-            if percent == 45 {
-                fs::write(&output, b"leave this alone").unwrap();
-            }
-        },
-    )
+    let destination = directory.path().join("Exports");
+    fs::create_dir(&destination).unwrap();
+    let output = destination.join("Existing.m4b");
+    let companion = directory.path().join("Guide.pdf");
+    fs::write(&companion, b"include this").unwrap();
+    let mut job = request(&[&source], &output, &[]);
+    job.companions
+        .push(companion.to_string_lossy().into_owned());
+    let error = convert(job, &AtomicBool::new(false), |percent| {
+        if percent == 45 {
+            fs::write(&output, b"leave this alone").unwrap();
+        }
+    })
     .unwrap_err();
     assert!(error.contains("already exists"), "{error}");
     assert_eq!(fs::read(&output).unwrap(), b"leave this alone");
     assert!(source.is_file());
-    assert_no_workspace(directory.path());
+    assert!(companion.is_file());
+    assert!(!destination.join("Guide.pdf").exists());
+    assert_no_workspace(&destination);
 }
 
 #[test]

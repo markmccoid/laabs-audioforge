@@ -46,6 +46,9 @@ fn convert_real_excerpts() {
             title: "Sample merge".into(),
             author: "Audioforge".into(),
             genre: "Test".into(),
+            narrator: "Narrator".into(),
+            year: "2026".into(),
+            companions: Vec::new(),
             chapters: vec!["Opening".into(), "Closing".into()],
             quality: "Adaptive · Balanced".into(),
         };

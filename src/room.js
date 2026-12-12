@@ -58,7 +58,7 @@ function saveLibrary(snapshot = books) {
     folder: originalFolder,
   };
   const project = structuredClone({
-    version: 1,
+    version: 2,
     root,
     books: snapshot,
     groups,
@@ -105,6 +105,39 @@ async function openSaved(id) {
       !project.library
     ) {
       throw new Error("This saved library could not be opened.");
+    }
+    if (project.version === 1) {
+      // Older snapshots had no tag provenance. Retain titles that differ from their original source name.
+      for (const book of project.books) {
+        const path = book.source || book.folder;
+        const original = path === book.folder ? basename(path) : stem(path);
+        book.editedTitle = book.title !== original;
+        book.folderSource = path === book.folder;
+      }
+      try {
+        const scanned = await invoke("scan_library", {
+          root: project.source,
+          flat: prefs.flat,
+          nested: prefs.nested,
+        });
+        const sources = new Map(
+          scanned.map((row) => [pathKey(row.source), row]),
+        );
+        for (const book of project.books) {
+          const row = sources.get(pathKey(book.source || book.folder));
+          if (!row) continue;
+          const files = new Set(row.files.map(pathKey));
+          if (
+            files.size !== book.files.length ||
+            !book.files.every((file) => files.has(pathKey(file)))
+          )
+            continue;
+          book.companions = row.companions;
+          book.history = row.history;
+        }
+      } catch {
+        notify("Source folder unavailable. Showing the saved library.");
+      }
     }
     useLibrary(id, project);
     render();
@@ -234,6 +267,7 @@ async function importAudio(mode) {
         useSolo(
           newBook(
             {
+              folderSource: true,
               title: basename(folder),
               files,
               folder,
@@ -286,6 +320,7 @@ const isPending = (job) =>
 async function review(list, mode) {
   const session = { list, mode, view, projectId: activeId };
   reviewing = session;
+  if (!(await prepareReview(session))) return;
   const targeted = list.map((book) => ({ book, path: output(book) }));
   const found = await findExisting(targeted.map((item) => item.path));
   if (
@@ -310,6 +345,9 @@ async function review(list, mode) {
     if (!book.on) reason = "Excluded book";
     else if (mode === "review" && groupOf(book)?.disabled)
       reason = "Excluded bookshelf";
+    else if (book.history && mode !== "singleReview")
+      reason = "Previously converted with LAABS";
+    else if (readErrors.has(book)) reason = "Source unavailable or unreadable";
     else if (!path) reason = "Output folder needed";
     else if (jobs.some((job) => job.key === bookKey(book) && isPending(job)))
       reason = "Already in the queue";
@@ -338,6 +376,12 @@ async function review(list, mode) {
         title: book.title,
         author: author || book.author,
         genre,
+        narrator: book.narrator ?? book.tags?.narrator ?? "",
+        year: book.year ?? book.tags?.year ?? "",
+        companions:
+          prefs.copyCompanions && settings(book).destination !== SOURCE_FOLDER
+            ? [...(book.companions || [])]
+            : [],
         quality,
         chapters: chapterNames(book),
       },
@@ -364,7 +408,7 @@ async function review(list, mode) {
         )
         .join("") +
       (ready.length
-        ? `<details open><summary>Planned outputs</summary>${ready.map((job) => "<p>" + escapeText(job.path) + "</p>").join("")}</details>`
+        ? `<details open><summary>Planned outputs</summary>${ready.map((job) => "<p>" + escapeText(job.path) + (job.request.companions.length ? " · " + count(job.request.companions.length, "companion file") : "") + "</p>").join("")}</details>`
         : "") +
       (targeted.length ? "" : "<p>No books match the current selection.</p>"),
     ready.length
@@ -583,13 +627,23 @@ async function rescanLibrary() {
         inputs.delete(key);
       }
     }
-    if (ordered.length !== old.files.length || inputs.size) changed++;
+    if (
+      ordered.length !== old.files.length ||
+      inputs.size ||
+      JSON.stringify(old.history ?? null) !==
+        JSON.stringify(item.history ?? null) ||
+      JSON.stringify(old.companions) !== JSON.stringify(item.companions)
+    )
+      changed++;
     const customOrder = old.customOrder;
     return {
       ...old,
       id: index,
       key: bookKey(old),
       source: item.source,
+      companions: item.companions,
+      history: item.history,
+      tags: undefined,
       folder: item.folder,
       files: customOrder ? [...ordered, ...inputs.values()] : item.files,
       detected: fresh.detected,
@@ -602,10 +656,16 @@ async function rescanLibrary() {
     (next.length - kept.size) +
     " new · " +
     changed +
-    " with changed files · " +
+    " with changes · " +
     missing.length +
     " missing</p>";
   if (!missing.length && !changed && next.length === kept.size) {
+    for (const book of books) {
+      inspected.delete(book);
+      readErrors.delete(book);
+      thumbnails.delete(book);
+    }
+    refresh();
     modal("Library is up to date", summary);
     return;
   }

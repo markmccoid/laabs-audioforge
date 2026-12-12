@@ -1,5 +1,6 @@
 mod chapters;
-mod process;
+mod companions;
+pub(crate) mod process;
 
 #[cfg(test)]
 mod tests;
@@ -8,7 +9,7 @@ use serde::Deserialize;
 use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom};
-use std::path::{self, Path};
+use std::path::{self, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 
@@ -20,15 +21,21 @@ pub struct Conversion {
     pub title: String,
     pub author: String,
     pub genre: String,
+    #[serde(default)]
+    pub narrator: String,
+    #[serde(default)]
+    pub year: String,
     pub quality: String,
     #[serde(default)]
     pub chapters: Vec<String>,
+    #[serde(default)]
+    pub companions: Vec<String>,
 }
 
 #[derive(Deserialize)]
-struct Probe {
+struct ProbeResult {
     #[serde(default)]
-    streams: Vec<AudioStream>,
+    streams: Vec<MediaStream>,
     #[serde(default)]
     chapters: Vec<chapters::EmbeddedChapter>,
     #[serde(default)]
@@ -36,9 +43,20 @@ struct Probe {
 }
 
 #[derive(Deserialize)]
-struct AudioStream {
+struct MediaStream {
+    index: u32,
+    codec_type: Option<String>,
+    codec_name: Option<String>,
     channels: Option<u32>,
     duration: Option<String>,
+    #[serde(default)]
+    disposition: Disposition,
+}
+
+#[derive(Default, Deserialize)]
+struct Disposition {
+    #[serde(default)]
+    attached_pic: u32,
 }
 
 #[derive(Default, Deserialize)]
@@ -46,10 +64,17 @@ struct MediaFormat {
     duration: Option<String>,
 }
 
+struct Probe {
+    audio: MediaStream,
+    cover: Option<MediaStream>,
+    chapters: Vec<chapters::EmbeddedChapter>,
+    format: MediaFormat,
+}
+
 impl Probe {
     fn estimated_seconds(&self) -> f64 {
         [
-            self.streams[0].duration.as_deref(),
+            self.audio.duration.as_deref(),
             self.format.duration.as_deref(),
         ]
         .into_iter()
@@ -71,7 +96,7 @@ impl AudioSettings {
     fn select(quality: &str, sources: &[Probe]) -> Result<Self, String> {
         let stereo = sources
             .iter()
-            .any(|source| source.streams[0].channels != Some(1));
+            .any(|source| source.audio.channels != Some(1));
         let (channels, bitrate, sample_rate) = match (quality, stereo) {
             ("Adaptive · Balanced", false) | ("Mono · 64 kbps", _) => (1, 64, 22_050),
             ("Adaptive · Balanced", true) | ("Stereo · 96 kbps", _) => (2, 96, 44_100),
@@ -90,6 +115,12 @@ impl AudioSettings {
 
     fn bytes_per_frame(self) -> u64 {
         u64::from(self.channels) * 2
+    }
+
+    fn estimated_bytes(self, seconds: f64) -> u64 {
+        let pcm_bytes_per_second = self.bytes_per_frame() * u64::from(self.sample_rate);
+        let output_bytes_per_second = u64::from(self.bitrate) * 1_000 / 8;
+        (seconds * (pcm_bytes_per_second + output_bytes_per_second) as f64).ceil() as u64
     }
 }
 
@@ -114,6 +145,73 @@ impl OutputFormat {
     }
 }
 
+struct Cover {
+    path: PathBuf,
+    embedded_index: Option<u32>,
+    copy_codec: bool,
+}
+
+impl Cover {
+    fn find(inputs: &[PathBuf], sources: &[Probe], files: &[String]) -> Option<Self> {
+        inputs
+            .iter()
+            .zip(sources)
+            .find_map(|(input, source)| {
+                let stream = source.cover.as_ref()?;
+                Some(Self {
+                    path: input.clone(),
+                    embedded_index: Some(stream.index),
+                    copy_codec: matches!(stream.codec_name.as_deref(), Some("mjpeg" | "png")),
+                })
+            })
+            .or_else(|| {
+                let path = crate::metadata::sidecar_cover(files)?;
+                let copy_codec = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        ["jpg", "jpeg", "png"]
+                            .iter()
+                            .any(|format| extension.eq_ignore_ascii_case(format))
+                    });
+                Some(Self {
+                    path,
+                    embedded_index: None,
+                    copy_codec,
+                })
+            })
+    }
+
+    fn add_input(&self, command: &mut std::process::Command) {
+        command.args(["-protocol_whitelist", "file,pipe"]);
+        if self.embedded_index.is_none() {
+            command.args(["-f", "image2", "-pattern_type", "none"]);
+        }
+        command.arg("-i").arg(&self.path);
+    }
+
+    fn map(&self, command: &mut std::process::Command) {
+        let stream = self
+            .embedded_index
+            .map_or_else(|| "2:v:0".to_owned(), |index| format!("2:{index}"));
+        command
+            .arg("-map")
+            .arg(stream)
+            .args(["-disposition:v:0", "attached_pic"])
+            .args([
+                "-metadata:s:v:0",
+                "title=Cover",
+                "-metadata:s:v:0",
+                "comment=Cover (front)",
+            ]);
+        if self.copy_codec {
+            command.args(["-c:v", "copy"]);
+        } else {
+            command.args(["-c:v", "mjpeg", "-q:v", "2"]);
+        }
+    }
+}
+
 pub fn convert(
     request: Conversion,
     cancel: &AtomicBool,
@@ -131,6 +229,7 @@ pub fn convert(
     let parent = output.parent().ok_or("Choose an output folder.")?;
     ensure_unused_output(&output)?;
     let staging_parent = existing_parent(parent)?;
+    let companion_files = companions::plan(&request.companions, parent)?;
 
     let last_progress = Cell::new(0);
     let update_progress = |percent| {
@@ -157,6 +256,12 @@ pub fn convert(
     }
     let settings = AudioSettings::select(&request.quality, &sources)?;
     let total_seconds = sources.iter().map(Probe::estimated_seconds).sum::<f64>();
+    let cover = Cover::find(&inputs, &sources, &request.files);
+    let bytes = settings
+        .estimated_bytes(total_seconds)
+        .saturating_add(companions::bytes(&companion_files));
+    check_space(staging_parent, bytes)?;
+    process::check_canceled(cancel)?;
     let workspace = tempfile::Builder::new()
         .prefix(".audioforge-")
         .tempdir_in(staging_parent)
@@ -228,7 +333,14 @@ pub fn convert(
     .map_err(workspace_error)?;
     let staged = tempfile::NamedTempFile::new_in(workspace.path()).map_err(workspace_error)?;
     let total_microseconds = frames as f64 * 1_000_000.0 / f64::from(settings.sample_rate);
-    let mut encoder = encoder(&request, format, settings, &pcm_path, &metadata_path);
+    let mut encoder = encoder(
+        &request,
+        format,
+        settings,
+        &pcm_path,
+        &metadata_path,
+        cover.as_ref(),
+    );
     encoder.arg(staged.path()).stdout(Stdio::piped());
     process::run(&mut encoder, cancel, |elapsed| {
         update_progress(45 + (elapsed as f64 * 54.0 / total_microseconds).min(54.0) as u32);
@@ -236,6 +348,7 @@ pub fn convert(
     if fs::metadata(staged.path()).map_err(workspace_error)?.len() == 0 {
         return Err("FFmpeg produced an empty audio file.".into());
     }
+    let staged_companions = companions::stage(companion_files, workspace.path(), cancel)?;
     process::check_canceled(cancel)?;
     fs::create_dir_all(parent).map_err(|error| {
         format!(
@@ -245,19 +358,39 @@ pub fn convert(
     })?;
     process::check_canceled(cancel)?;
 
-    staged.persist_noclobber(&output).map_err(|failure| {
-        if failure.error.kind() == io::ErrorKind::AlreadyExists {
-            occupied_output(&output)
-        } else {
-            format!("Could not save '{}': {}", output.display(), failure.error)
-        }
+    companions::publish(staged_companions, cancel, || {
+        staged.persist_noclobber(&output).map_err(|failure| {
+            if failure.error.kind() == io::ErrorKind::AlreadyExists {
+                occupied_output(&output)
+            } else {
+                format!("Could not save '{}': {}", output.display(), failure.error)
+            }
+        })?;
+        Ok(())
     })?;
     update_progress(100);
     Ok(output.to_string_lossy().into_owned())
 }
 
-fn absolute_path(filename: &str) -> Result<std::path::PathBuf, String> {
+fn absolute_path(filename: &str) -> Result<PathBuf, String> {
     path::absolute(filename).map_err(|error| format!("Invalid file path '{filename}': {error}"))
+}
+
+fn check_space(folder: &Path, estimated_bytes: u64) -> Result<(), String> {
+    // Allow room for container overhead, chapter metadata, and artwork.
+    const MIB: u64 = 1_048_576;
+    let required = estimated_bytes.saturating_add(8 * MIB);
+    if let Ok(available) = fs2::available_space(folder) {
+        if available < required {
+            return Err(format!(
+                "There is not enough free space in '{}'. The conversion needs about {:.0} MiB and {:.0} MiB is available.",
+                folder.display(),
+                required as f64 / MIB as f64,
+                available as f64 / MIB as f64,
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn ensure_unused_output(output: &Path) -> Result<(), String> {
@@ -304,20 +437,29 @@ fn probe(input: &Path, cancel: &AtomicBool) -> Result<Probe, String> {
     let mut command = process::command("ffprobe");
     command
         .args([
-            "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "a:0",
-            "-show_entries", "stream=channels,duration:format=duration:chapter=start_time,end_time:chapter_tags=title",
+            "-v", "error", "-protocol_whitelist", "file,pipe",
+            "-show_entries", "stream=index,codec_type,codec_name,channels,duration:stream_disposition=attached_pic:format=duration:chapter=start_time,end_time:chapter_tags=title",
             "-of", "json", "-i",
         ])
         .arg(input)
         .stdout(Stdio::from(data.try_clone().map_err(workspace_error)?));
     process::run(&mut command, cancel, |_| {})?;
     data.seek(SeekFrom::Start(0)).map_err(workspace_error)?;
-    let result: Probe = serde_json::from_reader(data)
+    let mut result: ProbeResult = serde_json::from_reader(data)
         .map_err(|error| format!("Could not read audio stream information: {error}"))?;
-    if result.streams.is_empty() {
-        return Err("This file does not contain an audio stream.".into());
-    }
-    Ok(result)
+    let audio_index = result
+        .streams
+        .iter()
+        .position(|stream| stream.codec_type.as_deref() == Some("audio"))
+        .ok_or("This file does not contain an audio stream.")?;
+    Ok(Probe {
+        audio: result.streams.remove(audio_index),
+        cover: result.streams.into_iter().find(|stream| {
+            stream.codec_type.as_deref() == Some("video") && stream.disposition.attached_pic == 1
+        }),
+        chapters: result.chapters,
+        format: result.format,
+    })
 }
 
 fn decode(
@@ -355,6 +497,7 @@ fn encoder(
     settings: AudioSettings,
     pcm_path: &Path,
     metadata_path: &Path,
+    cover: Option<&Cover>,
 ) -> std::process::Command {
     let mut command = process::command("ffmpeg");
     command
@@ -375,21 +518,33 @@ fn encoder(
         .arg("-i")
         .arg(pcm_path)
         .args(["-f", "ffmetadata", "-i"])
-        .arg(metadata_path)
-        .args([
-            "-map",
-            "0:a:0",
-            "-map_metadata:g",
-            "1:g",
-            "-map_chapters",
-            "1",
-        ]);
+        .arg(metadata_path);
+    if let Some(cover) = cover {
+        cover.add_input(&mut command);
+    }
+    command.args([
+        "-map",
+        "0:a:0",
+        "-map_metadata:g",
+        "1:g",
+        "-map_chapters",
+        "1",
+    ]);
+    if let Some(cover) = cover {
+        cover.map(&mut command);
+    }
+    let narrator_key = match format {
+        OutputFormat::M4b => "composer",
+        OutputFormat::Mp3 => "narrator",
+    };
     for (key, value) in [
         ("title", &request.title),
         ("artist", &request.author),
         ("album", &request.title),
         ("album_artist", &request.author),
         ("genre", &request.genre),
+        (narrator_key, &request.narrator),
+        ("date", &request.year),
     ] {
         if !value.is_empty() {
             command.arg("-metadata").arg(format!("{key}={value}"));

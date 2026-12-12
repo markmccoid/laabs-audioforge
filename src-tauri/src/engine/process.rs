@@ -14,7 +14,7 @@ pub(super) fn check_canceled(cancel: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     let mut command = Command::new(program);
     #[cfg(windows)]
     {

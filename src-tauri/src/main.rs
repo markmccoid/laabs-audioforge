@@ -2,12 +2,33 @@
 
 mod engine;
 mod library;
+mod metadata;
+
+#[tauri::command]
+async fn book_extras(
+    files: Vec<String>,
+    folder: Option<String>,
+) -> Result<library::Extras, String> {
+    tauri::async_runtime::spawn_blocking(move || match folder {
+        Some(folder) => library::folder_book_extras(&files, std::path::Path::new(&folder)),
+        None => library::book_extras(&files),
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+#[tauri::command]
+async fn list_documents(root: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || library::list_documents(root))
+        .await
+        .map_err(|error| error.to_string())?
+}
 
 #[derive(Default)]
 struct ActiveJob(Mutex<Option<Arc<AtomicBool>>>);
@@ -85,6 +106,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             scan_book,
+            book_extras,
+            list_documents,
+            metadata::inspect_book,
             existing_outputs,
             convert,
             cancel_conversion,

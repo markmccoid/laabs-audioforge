@@ -25,13 +25,15 @@ The app keeps preferences and library JSON under `%LOCALAPPDATA%/com.laabs.audio
 ## Design and limits
 
 - `src/app.js` renders the workspace, book editor and settings. `src/room.js` owns native imports, storage, review and queue execution.
-- `src-tauri/src/library.rs` discovers books by path and filename, sorts numbered files, and saves snapshots. Scanning runs off the UI thread. Initial covers are generated placeholders. The scanner does not read embedded author tags, art or previous converter JSON markers.
+- `src-tauri/src/library.rs` discovers books, naturally sorts files, and saves snapshots off the UI thread. The scanner matches version 1 `laab.json` and `<stem>.laab.json` markers against the full source filename list. The LAABS badge shows the recorded destination and date. This history is independent of current output availability. Bulk review skips these books. Open one individually to convert it again to an unused path.
+- `src/details.js` requests tags and thumbnails from `src-tauri/src/metadata.rs` for visible books with up to three reads in flight. Review checks remaining eligible books before queueing. Embedded art takes priority over matching cover images. A generated cover fills in when no image is available. Artwork stays out of library snapshots.
+- **Source files** includes PDF, EPUB, AZW, AZW3, AZW4, MOBI, TXT, DOC and DOCX. Folder books own their documents, while loose files match by name. Unmatched documents appear separately. **Settings → Copy companion books beside converted audio** enables copying matching files during conversion. It defaults to off. Existing files are skipped and documents never enter the audio stream.
 - `src-tauri/src/engine.rs` probes sources, normalizes to PCM and calculates chapter boundaries from decoded frame counts, then encodes once. The layout follows lessons from LAABS Converter on heterogeneous inputs, chapter identity, cancellation, and safe output publication. Each source file can contribute its own chapter or existing embedded markers. Disc labels currently prefix file chapters. Some MP3 players ignore chapter tags.
-- Conversion writes temporary PCM beside the destination, up to about 635 MB per hour of stereo at 44.1 kHz, plus the encoded output. Original files and existing destinations are protected by a final no-overwrite publish step. Avoid closing during conversion. The app blocks a normal close until the active encoder exits.
+- When the filesystem reports free space, conversion checks the estimated space for PCM, output, artwork and companion files. Conversion writes temporary PCM beside the destination, up to about 635 MB per hour of stereo at 44.1 kHz, plus the encoded output. Original files and existing destinations are protected by a final no-overwrite publish step. Avoid closing during conversion. The app blocks a normal close until the active encoder exits.
 
 ## Verification
 
-Run `npm test` for scanner, storage and real FFmpeg regression tests. To include read-only acceptance checks against a folder containing an M4B, run the following in PowerShell. Excerpts and outputs go to a disposable system folder.
+Run `npm test` for scanner, storage and real FFmpeg regression tests. To include read-only acceptance checks against the six-book SampleAudio collection, including The Fourth Phase of Water, run the following in PowerShell. Excerpts and outputs go to a disposable system folder.
 
 ```powershell
 $env:AUDIOFORGE_SAMPLE_DIR = 'D:\SampleAudio'
@@ -48,4 +50,4 @@ npm test -- -- --include-ignored --nocapture
 | 4 · Release candidate | Validate full-length books, long paths, corrupt files and recovery. Package pinned FFmpeg and FFprobe builds with their license notices, or implement a verified prerequisite installer. | Install on a clean Windows machine, complete both workflows, interrupt a batch and verify source integrity. |
 | 5 · MVP release | Version the installer, publish checksums and release notes, document known limitations and recovery. | Approve the release candidate after a listening check and an upgrade test that preserves saved libraries. |
 
-The current build is a local alpha covering phases 1 and 2. Full-length acceptance and distribution remain release gates. Pass-through, in-place metadata updates, parallel encoding and project interchange can follow the first stable release.
+The current build is a local alpha covering phases 1 through 3. Full-length acceptance and distribution remain release gates. Pass-through, in-place metadata updates, parallel encoding and project interchange can follow the first stable release.
