@@ -1,0 +1,961 @@
+const $ = (s) => document.querySelector(s);
+const escapeText = (v) =>
+  String(v ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const icons = {
+  logo: "M2 10v4m4-8v12M10 3v18m4-15v12m4-10v8m4-6v4",
+  library: "M3 4h4v16H3z M10 4h3v16h-3z M15 5l3-1 4 15-3 1z",
+  book: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+  queue: "M3 5h17M3 11h12M3 17h8m5-3 6 4-6 4z",
+  settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z",
+  folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v10H2z",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6",
+  plus: "M5 12h14M12 5v14",
+  next: "M4 12h16m-6-6 6 6-6 6",
+  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  list: "M3 5h18M3 12h18M3 19h18",
+  edit: "M3 21l1-5L17 3l4 4L8 20zM14 6l4 4",
+  check: "M4 12l5 5L20 6",
+  save: "M4 3h13l4 4v14H3V3zM8 3v6h8V3M8 21v-7h8v7",
+};
+const icon = (k) =>
+  `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[k]}"/></svg>`;
+const button = (action, label, i = "", cls = "") =>
+  `<button type="button" data-do="${escapeText(action)}" class="${cls}">${i ? icon(i) : ""}${escapeText(label)}</button>`;
+const options = (items, value) =>
+  items
+    .map(
+      (x) =>
+        `<option ${x === value ? "selected" : ""}>${escapeText(x)}</option>`,
+    )
+    .join("");
+const select = (name, label, items, value) =>
+  `<label>${label}<select name="${name}">${options(items, value)}</select></label>`;
+const field = (name, label, value) =>
+  `<label>${label}<input name="${name}" value="${escapeText(value)}"></label>`;
+const check = (name, label, on) =>
+  `<label class="check"><input type="checkbox" name="${name}" ${on ? "checked" : ""}>${label}</label>`;
+icons.home = "M2 11L12 3l10 8M5 9v12h5v-7h4v7h5V9";
+const DEFAULTS = {
+  format: "M4B",
+  quality: "Adaptive · Balanced",
+  destination: "",
+  pattern: "Author / Title",
+  author: "",
+  genre: "",
+  flat: "One book per folder",
+  nested: "Detect discs and collections",
+  resume: false,
+  lastId: "",
+};
+const QUALITIES = [
+  "Adaptive · Balanced",
+  "Adaptive · Smaller",
+  "Adaptive · High",
+  "Mono · 64 kbps",
+  "Stereo · 96 kbps",
+];
+const AUDIO_EXTENSIONS = [
+  "mp3",
+  "m4b",
+  "m4a",
+  "flac",
+  "ogg",
+  "wav",
+  "aac",
+  "ape",
+  "mp4",
+];
+const SOURCE_FOLDER = "Source folder";
+
+let prefs = { ...DEFAULTS };
+let view = "home",
+  books = [],
+  groups = [],
+  library = {},
+  solo = null,
+  editing = null;
+let activeId = "",
+  root = "",
+  originalFolder = "",
+  recent = [];
+let group = "All books",
+  query = "",
+  filter = "All statuses",
+  page = 0,
+  grid = true;
+let trackPage = 0,
+  sourceQuery = "",
+  sourceLimit = 40,
+  loading = "";
+let existing = new Set(),
+  selected = new Set();
+const jobs = [];
+
+const pathKey = (path) => path.replaceAll("/", "\\").toLowerCase();
+const basename = (path) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+const parentPath = (path) =>
+  path.slice(0, Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1);
+const stem = (path) => basename(path).replace(/\.[^.]+$/, "");
+const relativePath = (path, root) => {
+  const prefix = root.replace(/[\\/]+$/, "") + "\\";
+  return pathKey(path).startsWith(pathKey(prefix))
+    ? path.slice(prefix.length)
+    : basename(path);
+};
+const count = (n, singular, plural = singular + "s") =>
+  `${n} ${n === 1 ? singular : plural}`;
+const current = () => editing ?? solo;
+const groupOf = (b) =>
+  b.id === -1 ? undefined : groups.find((g) => g.name === b.group);
+const groupNames = () => ["Unassigned", ...groups.map((g) => g.name)];
+const scope = () =>
+  books.filter((b) => group === "All books" || group === b.group);
+const settings = (b) => ({
+  ...prefs,
+  ...(b.id === -1 ? {} : library),
+  ...groupOf(b),
+  ...b.over,
+});
+const bookKey = (b) => b.key || `${activeId}:${b.id}`;
+
+function newBook({ title, files, folder, chapter, source }, id) {
+  const detected =
+    chapter ||
+    (files.length === 1 && /\.m4b$/i.test(files[0])
+      ? "Embedded"
+      : "One per file");
+  return {
+    id,
+    source,
+    key: crypto.randomUUID(),
+    title,
+    author: "",
+    files,
+    folder,
+    chapter: detected,
+    detected,
+    group: "Unassigned",
+    on: true,
+    over: {},
+  };
+}
+
+function pathPart(value, fallback) {
+  const clean = value
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+    .trim()
+    .replace(/[. ]+$/, "");
+  if (!clean) return fallback;
+  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(clean))
+    return "_" + clean;
+  return clean;
+}
+
+function output(b) {
+  const s = settings(b);
+  const folder = s.destination === SOURCE_FOLDER ? b.folder : s.destination;
+  if (!folder) return "";
+  const author = s.author || b.author;
+  const parts = [
+    folder.replace(/[\\/]+$/, ""),
+    pathPart(b.title, "Audiobook") + "." + s.format.toLowerCase(),
+  ];
+  if (s.pattern === "Author / Title" && author)
+    parts.splice(1, 0, pathPart(author, "Author"));
+  const separator =
+    folder.includes("\\") || /^[a-z]:/i.test(folder) ? "\\" : "/";
+  return parts.join(separator);
+}
+
+function displayChapter(chapter) {
+  return chapter === "Disc folders" ? "Per file with disc names" : chapter;
+}
+
+function chapterNames(b) {
+  if (settings(b).format === "MP3" || b.chapter === "Embedded") return [];
+  return b.files.map((file) => {
+    const track = stem(file);
+    if (b.chapter !== "Disc folders") return track;
+    const parts = relativePath(file, b.folder).split(/[\\/]/).slice(0, -1);
+    return [...parts, track].join(" · ");
+  });
+}
+
+function status(b) {
+  if (!b.on) return "Excluded";
+  const job = jobs.findLast((entry) => entry.key === bookKey(b));
+  if (job && ["Queued", "Converting", "Cancelling"].includes(job.status))
+    return job.status;
+  if (job?.status === "Done" && pathKey(job.path) === pathKey(output(b)))
+    return "Done";
+  if (existing.has(pathKey(output(b)))) return "Exists";
+  if (job?.status === "Failed" || job?.status === "Cancelled")
+    return job.status;
+  return "Ready";
+}
+const colors = [
+  ["#ecb365", "#ac5036", "#512e32", "#222c29"],
+  ["#f5ca82", "#98a25a", "#356555", "#153933"],
+  ["#ef926d", "#ad4f55", "#573c62", "#212441"],
+  ["#d9dfc0", "#71abb4", "#226784", "#102f46"],
+  ["#ffd19d", "#d98063", "#973e48", "#4b2839"],
+  ["#efc16f", "#6ba8a1", "#15565c", "#172c39"],
+];
+function cover(b) {
+  return `<canvas width="420" height="525" data-cover="${b.id}" aria-hidden="true"></canvas>`;
+}
+const coverCache = new Map();
+function paint() {
+  for (const canvas of document.querySelectorAll("canvas")) {
+    const id = Number(canvas.dataset.cover),
+      b = id === -1 ? solo : books[id];
+    const ctx = canvas.getContext("2d"),
+      p = colors[Math.abs(id) % colors.length];
+    let seed = Math.abs(id) + 2;
+    function rand() {
+      seed = (seed * 16807) % 2147483647;
+      return seed / 2147483647;
+    }
+    const key = JSON.stringify([id, b.title, settings(b).author]);
+    if (coverCache.has(key)) {
+      ctx.drawImage(coverCache.get(key), 0, 0);
+      continue;
+    }
+    const rect = (c, x, y, w, h) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(x, y, w, h);
+    };
+    rect(p[3], 0, 0, 420, 525);
+    const sky = ctx.createLinearGradient(0, 110, 0, 430);
+    sky.addColorStop(0, p[3]);
+    sky.addColorStop(0.55, p[1]);
+    sky.addColorStop(1, p[0]);
+    rect(sky, 0, 90, 420, 360);
+    ctx.fillStyle = p[0];
+    ctx.beginPath();
+    ctx.arc(110 + rand() * 230, 271, 50 + rand() * 48, 0, 7);
+    ctx.fill();
+    for (let layer = 0; layer < 4; layer++) {
+      let y = 290 + layer * 49;
+      for (let x = 0; x < 420; x++) {
+        y += (rand() - 0.5) * 4;
+        const h =
+          y + Math.sin(x / 52 + layer * 2 + id) * 30 + Math.sin(x / 16) * 5;
+        rect(layer === 0 ? p[1] : layer === 1 ? p[2] : p[3], x, h, 1, 525 - h);
+        if (layer === 2 && rand() < 0.09 && id % 3 !== 2) {
+          const size = 15 + rand() * 95;
+          for (let j = 0; j < size; j++)
+            rect(p[3], x - j * 0.14, h - size + j, j * 0.28 + 1, 2);
+        }
+      }
+    }
+    if (id % 3 === 2) {
+      for (let i = 0; i < 24; i++) {
+        const x = rand() * 420,
+          y = 270 + rand() * 150;
+        rect(p[3], x, y, 28, 250);
+        for (let j = 0; j < 6; j++) rect(p[0], x + 6, y + 10 + j * 13, 3, 4);
+      }
+    }
+    for (let i = 0; i < 16000; i++)
+      rect(
+        rand() > 0.5 ? "#fff1" : "#0001",
+        rand() * 420,
+        rand() * 525,
+        1.5,
+        1.5,
+      );
+    ctx.strokeStyle = "#f4ddb289";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(15, 15, 390, 495);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffedca";
+    ctx.font = "bold 46px Georgia";
+    const words = b.title.split(" "),
+      cut = words.length > 1 ? Math.ceil(words.length / 2) : 1;
+    ctx.fillText(words.slice(0, cut).join(" "), 210, 84, 350);
+    ctx.fillText(words.slice(cut).join(" "), 210, 135, 350);
+    ctx.font = "bold 19px Segoe UI";
+    ctx.fillText(settings(b).author.toUpperCase(), 210, 480, 350);
+    if (coverCache.size >= 48)
+      coverCache.delete(coverCache.keys().next().value);
+    coverCache.set(key, canvas);
+  }
+}
+
+function navigation() {
+  const pending = jobs.filter(isPending).length;
+  const nav = [
+    ["home", "Home"],
+    ["library", "Library"],
+    ["book", "Single book"],
+    ["queue", pending ? "Queue · " + pending : "Queue"],
+  ];
+  const quickAccess = recent
+    .slice(0, 5)
+    .map((card) => button("resume:" + card.id, card.name, "folder"))
+    .join("");
+  const shelves = ["All books", ...groupNames()]
+    .map((name) =>
+      button(
+        "group:" + name,
+        name,
+        "folder",
+        view === "library" && name === group ? "active" : "",
+      ),
+    )
+    .join("");
+  return `<aside><div class="brand"><img src="librarian.png" alt="">AudioForge</div><nav aria-label="Workspace">${nav.map(([key, label]) => button(key, label, key, view === key ? "active" : "")).join("")}</nav>
+    ${view === "home" && quickAccess ? '<section class="sidenav"><small>SAVED LIBRARIES</small>' + quickAccess + "</section>" : ""}
+    ${activeId && ["library", "sources"].includes(view) ? '<section class="sidenav"><div class="line"><small>BOOKSHELVES</small>' + button("new", "+") + "</div>" + shelves + button("sources", "Source files", "list", view === "sources" ? "active" : "") + "</section>" : ""}
+    <div class="end">${button("settings", "Settings", "settings")}</div></aside>`;
+}
+
+function render() {
+  const views = {
+    home: homeView,
+    library: libraryView,
+    book: editor,
+    sources: sourcesView,
+    queue: queueView,
+  };
+  $("#app").innerHTML =
+    navigation() +
+    '<main id="main" tabindex="-1">' +
+    (loading
+      ? '<p class="loading" role="status" aria-live="polite">' +
+        escapeText(loading) +
+        "</p>"
+      : "") +
+    views[view]() +
+    "</main>";
+  paint();
+}
+
+function homeView() {
+  return `<div class="welcome"><div><small>LAABS AUDIOFORGE</small><h1>Reading Room</h1><p>Turn a folder of recordings into a book, or convert a whole library.</p><div class="line">${button("open", "Open library folder", "folder", "primary")}${button("book", "Create one book", "book")}</div></div><img src="librarian.png" alt="The AudioForge ape reading with headphones"></div>
+    <div class="line savedHeading"><h2>Saved libraries</h2>${recent.length ? button("last", "Resume last library", "next") : ""}</div>
+    ${recent.length ? recent.map((card) => `<div class="saved"><button class="openSaved" data-do="resume:${escapeText(card.id)}">${icon("folder")}<span><b>${escapeText(card.name)}</b><em>${escapeText(card.folder)} · ${count(card.count, "book")}</em></span></button><time>${new Date(card.time).toLocaleDateString()}</time>${button("manage:" + card.id, "Manage")}</div>`).join("") : "<p>Choose a library folder to save it here and return to your work later.</p>"}`;
+}
+
+function libraryView() {
+  if (!activeId)
+    return `<header><h1>Library</h1></header><div class="empty"><h2>Open an audiobook library</h2><p>Choose the folder that holds your books. AudioForge will scan it and save a library you can return to.</p>${button("open", "Open library folder", "folder", "primary")}${recent.length ? button("last", "Resume last library", "next") : ""}</div>`;
+  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("review", "Review conversion", "next", "primary")}</div></header>
+    <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
+    <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
+    <select id="filter" aria-label="Status">${options(["All statuses", "Ready", "Exists", "Excluded", "Queued", "Converting", "Cancelled", "Failed", "Done"], filter)}</select>
+    ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}${button("defaults", "Defaults", "settings")}</div><div id="results">${results()}</div>`;
+}
+
+function filteredBooks() {
+  const q = query.trim().toLowerCase();
+  return scope().filter(
+    (book) =>
+      (filter === "All statuses" || status(book) === filter) &&
+      (book.title + " " + settings(book).author).toLowerCase().includes(q),
+  );
+}
+
+function results() {
+  const matched = filteredBooks();
+  const size = grid ? 20 : 40;
+  page = Math.max(0, Math.min(page, Math.ceil(matched.length / size) - 1));
+  const visible = matched.slice(page * size, (page + 1) * size);
+  return `<div class="summary"><b>${count(matched.length, "book")}</b>${visible.length ? button("pickpage", "Select page") : ""}${button("groups", "Bookshelves")}${button("rescan", "Rescan")}${button("save", "Save library", "save")}${button("sources", "Source files", "folder")}</div>
+    ${selected.size ? `<div class="selected">${selected.size} selected ${button("move", "Move")}${button("off", "Exclude")}${button("on", "Include")}${button("checked", "Review selected")}${button("clear", "Clear")}</div>` : ""}
+    ${
+      visible.length
+        ? `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Chapters</span><span>Status</span><span></span></div>'}
+    ${visible
+      .map((b) => {
+        const state = status(b);
+        const picker = `<input type="checkbox" aria-label="Select ${escapeText(b.title)}" data-pick="${b.id}" ${selected.has(b.id) ? "checked" : ""}>`;
+        const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b><em>${escapeText(settings(b).author || "Unknown author")}</em></span></button>`;
+        const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
+        const chapters = `<button class="chap" data-do="options:${b.id}" title="${escapeText(displayChapter(b.chapter))}">${escapeText(grid ? displayChapter(b.chapter) : b.chapter)}</button>`;
+        const badge = `<span class="badge" data-state="${state}">${state}</span>`;
+        const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
+        return grid
+          ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}</div><div class="shelf-controls">${badge}${picker}${edit}</div></article>`
+          : `<article class="row">${picker}${title}${source}${chapters}${badge}${edit}</article>`;
+      })
+      .join(
+        "",
+      )}</div><footer><span>${page * size + 1}–${page * size + visible.length} of ${matched.length}</span>${page ? button("previous", "Previous") : ""}${(page + 1) * size < matched.length ? button("next", "Next") : ""}</footer>`
+        : "<p>No books match this view.</p>"
+    }`;
+}
+
+function editor() {
+  const b = current();
+  const importActions =
+    button("files", "Choose audio files", "plus", b ? "" : "primary") +
+    button("folder", "Choose book folder", "folder");
+  if (!b)
+    return `<header><h1>Single book</h1></header><div class="empty"><h2>Create one audiobook</h2><p>Choose audio files or a folder for this book. You can adjust the metadata and file order before converting.</p><div class="actions">${importActions}</div></div>`;
+  const s = settings(b);
+  const tracks = b.files.slice(trackPage * 30, trackPage * 30 + 30);
+  return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
+    <div class="studio"><section class="content"><div class="master">${cover(b)}<div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${s.format === "MP3" ? "MP3 output has no chapter markers" : escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}</div></div>
+    <div class="summary"><h2>File order</h2>${button("options:" + b.id, "Metadata & chapters", "edit")}</div>
+    ${tracks
+      .map((file, j) => {
+        const i = trackPage * 30 + j;
+        return `<div class="track"><small>${String(i + 1).padStart(2, "0")}</small>${icon("logo")}<span title="${escapeText(file)}">${escapeText(relativePath(file, b.folder))}</span>
+        ${i ? '<button type="button" data-do="up:' + i + '" aria-label="Move ' + escapeText(basename(file)) + ' up">↑</button>' : ""}
+        ${i < b.files.length - 1 ? '<button type="button" data-do="down:' + i + '" aria-label="Move ' + escapeText(basename(file)) + ' down">↓</button>' : ""}</div>`;
+      })
+      .join("")}
+    <footer>${trackPage ? button("earlier", "Previous") : ""}${(trackPage + 1) * 30 < b.files.length ? button("later", "Next") : ""}</footer></section>
+    <section class="inspector"><h2>Output</h2><div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><small>FINAL PATH</small><p>${escapeText(output(b) || "Choose an output folder to continue.")}</p>${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
+}
+
+function sourceRows() {
+  const q = sourceQuery.trim().toLowerCase();
+  const rows = books.filter((b) =>
+    [b.folder, b.title, ...b.files].some((value) =>
+      value.toLowerCase().includes(q),
+    ),
+  );
+  return (
+    rows
+      .slice(0, sourceLimit)
+      .map(
+        (b) =>
+          `<details class="src"><summary>${icon("folder")}<span>${escapeText(b.title)}</span><em>${count(b.files.length, "file")}</em></summary><div><p>${escapeText(b.folder)}</p>${button("edit:" + b.id, "Edit " + b.title, "edit")}<ol>${b.files.map((f) => '<li title="' + escapeText(f) + '">' + escapeText(relativePath(f, b.folder)) + "</li>").join("")}</ol></div></details>`,
+      )
+      .join("") +
+    (rows.length > sourceLimit ? button("more", "Show more") : "") +
+    (rows.length ? "" : "<p>No matching files.</p>")
+  );
+}
+
+function sourcesView() {
+  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>Source files</h1></div>${button("library", "Back to library", "library")}</header><div class="search">${icon("search")}<input id="sourceSearch" aria-label="Search source files" placeholder="Search folders, titles or file names" value="${escapeText(sourceQuery)}"></div><section id="sources">${sourceRows()}</section>`;
+}
+
+function refresh() {
+  const list = $("#results");
+  if (list) {
+    list.innerHTML = results();
+    paint();
+  }
+}
+
+const panel = $("#panel");
+function modal(title, html, save, label = "Save") {
+  panel.innerHTML = `<form><div class="line"><h2>${escapeText(title)}</h2></div>${html}<p class="form-error" role="alert" hidden></p><footer>${button("close", save ? "Cancel" : "Close")}${save ? '<button class="primary" type="submit">' + escapeText(label) + "</button>" : ""}</footer></form>`;
+  const form = panel.querySelector("form");
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (!save) return;
+    const submit = form.querySelector("[type=submit]");
+    submit.disabled = true;
+    showFormError("");
+    try {
+      const result = await save(Object.fromEntries(new FormData(form)));
+      if (result !== false && panel.contains(form)) {
+        panel.close();
+        render();
+      }
+    } catch (error) {
+      if (panel.contains(form) && panel.open)
+        showFormError(errorMessage(error));
+      else notify(errorMessage(error));
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  if (!panel.open) panel.showModal();
+}
+
+function showFormError(message) {
+  const error = panel.querySelector(".form-error");
+  if (error) {
+    error.textContent = message;
+    error.hidden = !message;
+  }
+}
+
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function notify(message) {
+  $("#notice").textContent = message;
+  clearTimeout(notify.timer);
+  notify.timer = setTimeout(() => {
+    $("#notice").textContent = "";
+  }, 6000);
+}
+
+const conversionFields = [
+  "format",
+  "quality",
+  "destination",
+  "pattern",
+  "author",
+  "genre",
+];
+
+function settingsForm(type, b, bookshelf) {
+  const app = type === "app";
+  const target = app ? prefs : b ? b.over : bookshelf || library;
+  const inherited = b
+    ? settings({ ...b, over: {} })
+    : bookshelf
+      ? { ...prefs, ...library }
+      : prefs;
+  const title = app
+    ? "Settings & defaults"
+    : b
+      ? "Book settings"
+      : bookshelf
+        ? bookshelf.name + " defaults"
+        : "Library defaults";
+  const inherit = "Use default · ";
+  const choice = (key, label, items) => {
+    const suggestions = app ? items : [inherit + inherited[key], ...items];
+    return select(key, label, suggestions, target[key] ?? suggestions[0]);
+  };
+  const destination =
+    target.destination === SOURCE_FOLDER ? "" : target.destination || "";
+  const placeholder = app
+    ? "Choose a folder"
+    : inherited.destination || "No default folder selected";
+  const metadata = b
+    ? field("title", "Title", b.title) +
+      '<label>Chapter source<select name="chapter">' +
+      [
+        "One per file",
+        ...(b.detected === "Disc folders" ? ["Disc folders"] : []),
+        ...(b.files.length === 1 ? ["Embedded"] : []),
+      ]
+        .map(
+          (mode) =>
+            `<option value="${mode}" ${mode === b.chapter ? "selected" : ""}>${displayChapter(mode)}</option>`,
+        )
+        .join("") +
+      "</select></label>" +
+      (b.id !== -1
+        ? select("group", "Bookshelf", groupNames(), b.group) +
+          check("on", "Include in conversion", b.on)
+        : "")
+    : "";
+  const html =
+    metadata +
+    field(
+      "author",
+      app ? "Default author" : "Author · blank uses default",
+      target.author,
+    ) +
+    field(
+      "genre",
+      app ? "Default genre" : "Genre · blank uses default",
+      target.genre,
+    ) +
+    choice("format", "Output format", ["M4B", "MP3"]) +
+    choice("quality", "Audio quality", QUALITIES) +
+    `<div class="path-picker"><label>Output folder<input name="destination" value="${escapeText(destination)}" placeholder="${escapeText(placeholder)}" readonly></label>${button("chooseDestination", "Browse…", "folder")}${destination ? button("clearDestination", "Clear") : ""}</div>` +
+    check(
+      "source",
+      "Write beside source files",
+      target.destination === SOURCE_FOLDER,
+    ) +
+    choice("pattern", "File naming", ["Author / Title", "Title"]) +
+    (app
+      ? check(
+          "resume",
+          "Reopen the last saved library at startup",
+          prefs.resume,
+        ) +
+        select(
+          "flat",
+          "Flat folders",
+          ["One book per folder", "One book per file"],
+          prefs.flat,
+        ) +
+        select(
+          "nested",
+          "Nested folders",
+          [
+            "Detect discs and collections",
+            "Combine as discs",
+            "Separate books",
+          ],
+          prefs.nested,
+        )
+      : "") +
+    (bookshelf
+      ? check(
+          "disabled",
+          "Exclude bookshelf from bulk conversion",
+          bookshelf.disabled,
+        )
+      : "") +
+    (!app ? button("resetDefaults", "Reset conversion overrides") : "");
+  modal(title, html, async (data) => {
+    if (b && !data.title.trim()) {
+      showFormError("Enter a book title.");
+      return false;
+    }
+    const values = {};
+    for (const key of conversionFields) {
+      const value = data[key].trim();
+      if (value && !value.startsWith(inherit)) values[key] = value;
+    }
+    if (data.source) values.destination = SOURCE_FOLDER;
+    if (app) {
+      const next = {
+        ...prefs,
+        ...Object.fromEntries(
+          conversionFields.map((key) => [key, DEFAULTS[key]]),
+        ),
+        ...values,
+        resume: Boolean(data.resume),
+        flat: data.flat,
+        nested: data.nested,
+      };
+      await updatePreferences(next);
+    } else {
+      for (const key of conversionFields) delete target[key];
+      Object.assign(target, values);
+      if (bookshelf) bookshelf.disabled = Boolean(data.disabled);
+      if (b) {
+        b.title = data.title.trim();
+        b.chapter = data.chapter;
+        if (data.group) {
+          b.group = data.group;
+          b.on = Boolean(data.on);
+        }
+      }
+      if (activeId && b?.id !== -1) await saveLibrary();
+    }
+    await refreshExisting();
+  });
+  const source = panel.querySelector("[name=source]");
+  const updateDestination = () => {
+    for (const element of panel.querySelectorAll(".path-picker button"))
+      element.disabled = source.checked;
+  };
+  source.onchange = updateDestination;
+  updateDestination();
+  const reset = panel.querySelector('[data-do="resetDefaults"]');
+  if (reset)
+    reset.onclick = () => {
+      for (const key of conversionFields) {
+        const input = panel.querySelector("[name=" + key + "]");
+        if (input.tagName === "SELECT") input.selectedIndex = 0;
+        else input.value = "";
+      }
+      source.checked = false;
+      updateDestination();
+    };
+}
+
+function createGroup() {
+  modal(
+    "New bookshelf",
+    field("name", "Bookshelf name", ""),
+    async ({ name }) => {
+      name = name.trim();
+      if (
+        !name ||
+        ["All books", ...groupNames()].some(
+          (item) => item.toLowerCase() === name.toLowerCase(),
+        )
+      ) {
+        showFormError("Enter a unique bookshelf name.");
+        return false;
+      }
+      groups.push({ name });
+      await saveLibrary();
+    },
+    "Create",
+  );
+}
+
+async function action(key, arg, element) {
+  const i = Number(arg);
+  const b = i === -1 ? solo : books[i];
+  const picked = () => books.filter((book) => selected.has(book.id));
+  switch (key) {
+    case "close":
+      panel.close();
+      return;
+    case "resetDefaults":
+      return;
+    case "home":
+    case "library":
+    case "sources":
+    case "book":
+    case "queue":
+      reviewing = null;
+      view = key;
+      editing = null;
+      trackPage = 0;
+      if (key === "library" || key === "book") {
+        render();
+        await refreshExisting();
+        if (view !== key) return;
+      }
+      break;
+    case "edit":
+      editing = b;
+      view = "book";
+      trackPage = 0;
+      break;
+    case "open":
+    case "files":
+    case "folder":
+      await importAudio(key);
+      return;
+    case "resume":
+    case "last":
+      await openSaved(arg || prefs.lastId || recent[0]?.id);
+      return;
+    case "manage":
+      manageLibrary(arg);
+      return;
+    case "forget":
+      confirmForget(arg);
+      return;
+    case "rescan":
+      await rescanLibrary();
+      return;
+    case "save":
+      await saveLibrary();
+      notify("Library saved.");
+      return;
+    case "options":
+      settingsForm("book", b);
+      return;
+    case "settings":
+      settingsForm("app");
+      return;
+    case "defaults":
+      settingsForm(
+        "defaults",
+        null,
+        groups.find((item) => item.name === group),
+      );
+      return;
+    case "format":
+      current().over.format = arg;
+      if (editing) await saveLibrary();
+      await refreshExisting();
+      render();
+      return;
+    case "chooseDestination": {
+      element.disabled = true;
+      try {
+        const input = panel.querySelector("[name=destination]");
+        const path = await chooseFolder(input.value);
+        if (path && panel.contains(input)) {
+          input.value = path;
+          let clear = panel.querySelector('[data-do="clearDestination"]');
+          if (!clear) {
+            element.insertAdjacentHTML(
+              "afterend",
+              button("clearDestination", "Clear"),
+            );
+            clear = panel.querySelector('[data-do="clearDestination"]');
+          }
+          clear.hidden = false;
+        }
+      } finally {
+        element.disabled = false;
+      }
+      return;
+    }
+    case "clearDestination":
+      panel.querySelector("[name=destination]").value = "";
+      element.hidden = true;
+      return;
+    case "groups":
+      modal(
+        "Bookshelves",
+        groups
+          .map(
+            (item, index) =>
+              '<div class="summary"><b>' +
+              escapeText(item.name) +
+              "</b>" +
+              button("configure:" + index, "Defaults") +
+              button("delete:" + index, "Delete") +
+              "</div>",
+          )
+          .join("") + button("new", "New bookshelf", "plus"),
+      );
+      return;
+    case "configure":
+      settingsForm("group", null, groups[i]);
+      return;
+    case "delete":
+      modal(
+        "Delete bookshelf?",
+        "<p>Books move to Unassigned and keep their individual edits.</p>",
+        async () => {
+          const [deleted] = groups.splice(i, 1);
+          for (const book of books)
+            if (book.group === deleted.name) book.group = "Unassigned";
+          if (group === deleted.name) group = "All books";
+          await saveLibrary();
+          await refreshExisting();
+        },
+        "Delete bookshelf",
+      );
+      return;
+    case "new":
+      createGroup();
+      return;
+    case "group":
+      view = "library";
+      group = arg;
+      page = 0;
+      break;
+    case "toggle":
+      grid = !grid;
+      page = 0;
+      break;
+    case "previous":
+      page--;
+      break;
+    case "next":
+      page++;
+      break;
+    case "earlier":
+      trackPage--;
+      render();
+      return;
+    case "later":
+      trackPage++;
+      render();
+      return;
+    case "up":
+    case "down": {
+      const files = current().files;
+      const target = i + (key === "up" ? -1 : 1);
+      [files[i], files[target]] = [files[target], files[i]];
+      current().customOrder = true;
+      trackPage = Math.floor(target / 30);
+      render();
+      document.querySelector('[data-do="' + key + ":" + target + '"]')?.focus();
+      if (editing) await saveLibrary();
+      return;
+    }
+    case "pickpage":
+      for (const input of document.querySelectorAll("[data-pick]"))
+        selected.add(Number(input.dataset.pick));
+      refresh();
+      return;
+    case "clear":
+      selected.clear();
+      refresh();
+      return;
+    case "move":
+      modal(
+        "Move " + count(picked().length, "book"),
+        select("group", "Bookshelf", groupNames(), "Unassigned"),
+        async (data) => {
+          for (const book of picked()) book.group = data.group;
+          selected.clear();
+          await saveLibrary();
+          await refreshExisting();
+        },
+        "Move",
+      );
+      return;
+    case "on":
+    case "off":
+      for (const book of picked()) book.on = key === "on";
+      selected.clear();
+      refresh();
+      await saveLibrary();
+      return;
+    case "more":
+      sourceLimit += 40;
+      $("#sources").innerHTML = sourceRows();
+      return;
+    case "review":
+    case "checked":
+    case "singleReview":
+      await review(
+        key === "singleReview"
+          ? [current()]
+          : key === "review"
+            ? filteredBooks()
+            : picked(),
+        key,
+      );
+      return;
+    case "reviewFolder":
+      await chooseReviewFolder();
+      return;
+    case "startQueue":
+      await startQueue();
+      return;
+    case "cancelCurrent":
+      await cancelCurrent();
+      return;
+    case "removeJob":
+      removeJob(arg);
+      return;
+    case "clearJobs":
+      clearFinished();
+      return;
+    default:
+      return;
+  }
+  render();
+  window.scrollTo(0, 0);
+}
+
+document.addEventListener("click", (event) => {
+  const element = event.target.closest("[data-do]");
+  if (!element) return;
+  const [key, ...args] = element.dataset.do.split(":");
+  action(key, args.join(":"), element).catch((error) => {
+    if (panel.open) showFormError(errorMessage(error));
+    else notify(errorMessage(error));
+  });
+});
+
+document.addEventListener("input", ({ target }) => {
+  if (target.id === "search") {
+    query = target.value;
+    page = 0;
+    refresh();
+  }
+  if (target.id === "sourceSearch") {
+    sourceQuery = target.value;
+    sourceLimit = 40;
+    $("#sources").innerHTML = sourceRows();
+  }
+});
+
+document.addEventListener("change", ({ target }) => {
+  if (target.id === "group") {
+    group = target.value;
+    page = 0;
+    render();
+    $("#group")?.focus();
+  }
+  if (target.id === "filter") {
+    filter = target.value;
+    page = 0;
+    refresh();
+  }
+  if (target.hasAttribute("data-pick")) {
+    const id = Number(target.dataset.pick);
+    if (target.checked) selected.add(id);
+    else selected.delete(id);
+    refresh();
+    document.querySelector('[data-pick="' + id + '"]')?.focus();
+  }
+});

@@ -1,0 +1,12 @@
+{
+  "name": "laabs-audioforge",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build --no-bundle",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "tauri": "tauri"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2" }
+}

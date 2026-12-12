@@ -1,0 +1,273 @@
+.brand img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+}
+body[data-design="fieldguide"] .brand {
+  padding: 0;
+  gap: 7px;
+  font-size: 22px;
+}
+.sidenav > small {
+  padding: 0 12px 8px;
+}
+.sidenav button {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.welcome {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 34px clamp(24px, 4vw, 70px);
+  background: #e7ecdf;
+  border-radius: 16px;
+  min-height: 310px;
+}
+.welcome img {
+  width: 34%;
+  max-width: 315px;
+  filter: drop-shadow(0 12px 10px #32462b25);
+}
+.welcome small {
+  color: #52694c;
+  letter-spacing: 2px;
+}
+body[data-design="fieldguide"] .welcome h1 {
+  font-size: clamp(42px, 5.1vw, 84px);
+  margin: 12px 0;
+}
+.welcome p {
+  max-width: 380px;
+  font-size: 16px;
+  color: #455745;
+}
+.welcome .line {
+  justify-content: start;
+  margin-top: 26px;
+}
+.welcome button {
+  font-size: 14px;
+  padding: 12px 18px;
+}
+.savedHeading {
+  margin: 42px 0 18px;
+}
+.savedHeading h2 {
+  font: normal 30px Georgia;
+}
+.saved {
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 25px;
+  padding: 14px 0;
+}
+.openSaved {
+  flex: 1;
+  justify-content: start;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  padding: 12px;
+  gap: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.openSaved b {
+  font: normal 22px Georgia;
+}
+.openSaved svg {
+  width: 27px;
+  height: 27px;
+  color: var(--accent);
+}
+.openSaved em,
+.saved time,
+.src em {
+  display: block;
+  font: normal 13px "Segoe UI";
+  color: var(--sub);
+  margin-top: 5px;
+}
+#sources {
+  margin-top: 24px;
+}
+.src {
+  border-top: 1px solid var(--border);
+  padding: 15px 0;
+  max-height: 360px;
+}
+.src summary {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.src em {
+  margin-left: auto;
+}
+.src > div {
+  padding: 18px 30px 0;
+}
+.src button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.src li {
+  padding: 5px;
+}
+@media (max-width: 780px) {
+  .welcome {
+    flex-direction: column-reverse;
+    align-items: start;
+  }
+  .welcome img {
+    width: 130px;
+  }
+  .saved {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .saved time {
+    display: none;
+  }
+  .openSaved {
+    padding: 6px;
+    gap: 10px;
+  }
+  .openSaved b {
+    font-size: 18px;
+  }
+}
+body[data-design="fieldguide"] main {
+  align-self: start;
+}
+.empty,
+.queue-job {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 24px;
+}
+.empty p {
+  max-width: 49ch;
+  margin-bottom: 20px;
+}
+.empty > button {
+  display: inline-flex;
+  margin-right: 6px;
+  margin-bottom: 6px;
+}
+.actions,
+.path-picker {
+  display: flex;
+  gap: 8px;
+}
+.actions {
+  flex-wrap: wrap;
+}
+.path-picker {
+  align-items: end;
+}
+.path-picker label {
+  flex: 1;
+  min-width: 0;
+}
+.location {
+  overflow-wrap: anywhere;
+}
+.loading {
+  background: var(--light);
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  margin-top: 0;
+}
+.form-error {
+  color: #a43a2c;
+  margin: 0;
+}
+.queue-job {
+  padding: 18px 22px;
+  margin-bottom: 12px;
+}
+.queue-job h2 {
+  margin: 0;
+}
+.queue-job .location {
+  margin: 8px 0 12px;
+}
+.queue-job .line {
+  justify-content: start;
+}
+.queue-job h2,
+.queue-job progress {
+  flex: 1;
+}
+.queue-job progress {
+  min-width: 120px;
+  height: 12px;
+  accent-color: var(--accent);
+}
+.progress-value {
+  font-variant-numeric: tabular-nums;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+}
+[data-state="Failed"] {
+  background: #fde7e2;
+  color: #a43a2c;
+}
+[data-state="Cancelled"] {
+  background: #e5e7e9;
+  color: #515962;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+dialog summary + p,
+dialog details p {
+  padding-left: 14px;
+}
+.shelf .title span {
+  display: block;
+}
+.shelf-details,
+.shelf-controls {
+  display: flex;
+  align-items: center;
+}
+.shelf-details .source {
+  flex: none;
+}
+.shelf .chap {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shelf-controls {
+  gap: 9px;
+  margin-top: 4px;
+}
+.shelf-controls .badge {
+  margin-right: auto;
+}
+.shelf-controls input,
+.shelf-controls .edit {
+  position: static;
+}
+.table .row {
+  grid-template-columns: 20px minmax(140px, 1fr) 68px 99px 97px 28px;
+}
+.inspector .formats {
+  margin-bottom: 18px;
+}
+@media (min-width: 951px) {
+  #group {
+    display: none;
+  }
+}

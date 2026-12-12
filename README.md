@@ -1,0 +1,51 @@
+# LAABS Audioforge
+
+Audioforge is a Windows desktop audiobook creator built with Tauri 2, Rust, and a local HTML/CSS/JavaScript interface. The Reading Room opens a single book or a library of book folders and individual audio files.
+
+## Run the development build
+
+Install the Windows MSVC Rust toolchain, Visual Studio C++ build tools, WebView2, Node.js with npm, and FFmpeg with both ffmpeg and ffprobe on PATH. The encoder needs AAC and libmp3lame. The tested machine uses Rust 1.92, Node 22 and FFmpeg 8.
+
+```powershell
+npm ci
+npm run dev
+```
+
+Use `npm run build` to create `src-tauri/target/release/laabs-audioforge.exe`. This executable still requires the media tools on PATH. The root HTML files are the original design studies. Tauri embeds only the contents of `src/`.
+
+## First conversion
+
+1. Open **Settings** and choose an output folder. Pick M4B or MP3 and an audio quality preset.
+2. Choose **Create one book** for a folder of chapters or a set of files. Use **Open library folder** to treat loose root files as separate books and discover book folders.
+3. Check the source order, book title, chapter mode and output location. Library defaults flow to bookshelves and individual books unless overridden.
+4. Review the proposed paths and skip reasons. Queue the books, then start conversion. Jobs run serially. Cancelling the current book allows the next waiting job to proceed.
+
+The app keeps preferences and library JSON under `%LOCALAPPDATA%/com.laabs.audioforge/library`. Home reads small cards that point to saved snapshots. Removing a library removes the saved project and its edits. The source audio stays in place. Use **Rescan** to review new, changed and missing sources before applying updates. Changes to a source path can make a book appear as a removal and an addition. The conversion queue is session-only.
+
+## Design and limits
+
+- `src/app.js` renders the workspace, book editor and settings. `src/room.js` owns native imports, storage, review and queue execution.
+- `src-tauri/src/library.rs` discovers books by path and filename, sorts numbered files, and saves snapshots. Scanning runs off the UI thread. Initial covers are generated placeholders. The scanner does not read embedded author tags, art or previous converter JSON markers.
+- `src-tauri/src/engine.rs` probes sources, normalizes to PCM and calculates chapter boundaries from decoded frame counts, then encodes once. The layout follows lessons from LAABS Converter on heterogeneous inputs, chapter identity, cancellation, and safe output publication. Each source file can contribute its own chapter or existing embedded markers. Disc labels currently prefix file chapters. Some MP3 players ignore chapter tags.
+- Conversion writes temporary PCM beside the destination, up to about 635 MB per hour of stereo at 44.1 kHz, plus the encoded output. Original files and existing destinations are protected by a final no-overwrite publish step. Avoid closing during conversion. The app blocks a normal close until the active encoder exits.
+
+## Verification
+
+Run `npm test` for scanner, storage and real FFmpeg regression tests. To include read-only acceptance checks against a folder containing an M4B, run the following in PowerShell. Excerpts and outputs go to a disposable system folder.
+
+```powershell
+$env:AUDIOFORGE_SAMPLE_DIR = 'D:\SampleAudio'
+npm test -- -- --include-ignored --nocapture
+```
+
+## Path to the first public MVP
+
+| Phase | Scope | Exit check |
+| --- | --- | --- |
+| 1 · Native foundation | Reading Room, native pickers, preferences, saved libraries and groups | Reopen a project after restart and verify overrides, exclusions and source order. |
+| 2 · Conversion alpha | Single and batch jobs, M4B and MP3, chapter handling, review, progress and cancellation | Probe both outputs, test mixed rates and channels, verify cancellation and destination races. |
+| 3 · Library fidelity | Read tags and artwork lazily, preserve covers and companion files, reconcile missing sources and previous conversion history. Add disk-space checks. | Compare tags, chapters, art, paths and companion files for the sample collection. Test a disconnected drive and a representative 500+ book library. |
+| 4 · Release candidate | Validate full-length books, long paths, corrupt files and recovery. Package pinned FFmpeg and FFprobe builds with their license notices, or implement a verified prerequisite installer. | Install on a clean Windows machine, complete both workflows, interrupt a batch and verify source integrity. |
+| 5 · MVP release | Version the installer, publish checksums and release notes, document known limitations and recovery. | Approve the release candidate after a listening check and an upgrade test that preserves saved libraries. |
+
+The current build is a local alpha covering phases 1 and 2. Full-length acceptance and distribution remain release gates. Pass-through, in-place metadata updates, parallel encoding and project interchange can follow the first stable release.
