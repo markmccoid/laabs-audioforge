@@ -48,7 +48,7 @@ const DEFAULTS = {
   genre: "",
   flat: "One book per folder",
   nested: "Detect discs and collections",
-  copyCompanions: false,
+  folders: [],
   resume: false,
   lastId: "",
 };
@@ -169,8 +169,9 @@ function pathPart(value, fallback) {
   return clean;
 }
 
-function output(b) {
+function output(b, override = "") {
   const s = settings(b);
+  if (typeof override === "string" && override) s.destination = override;
   const folder = s.destination === SOURCE_FOLDER ? b.folder : s.destination;
   if (!folder) return "";
   const author = s.author || b.author;
@@ -223,6 +224,8 @@ const colors = [
 ];
 function cover(b) {
   if (b.on || view === "book") scheduleRead(b, view === "book");
+  if (customArt.has(b))
+    return '<img class="art" alt="" src="' + customArt.get(b) + '">';
   if (thumbnails.has(b))
     return '<img class="art" alt="" src="' + thumbnails.get(b) + '">';
   return `<canvas width="420" height="525" data-cover="${b.id}" aria-hidden="true"></canvas>`;
@@ -389,7 +392,7 @@ function results() {
     ${selected.size ? `<div class="selected">${selected.size} selected ${button("move", "Move")}${button("off", "Exclude")}${button("on", "Include")}${button("checked", "Review selected")}${button("clear", "Clear")}</div>` : ""}
     ${
       visible.length
-        ? `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Chapters</span><span>Status</span><span></span></div>'}
+        ? `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
     ${visible
       .map((b) => {
         const state = status(b);
@@ -403,8 +406,8 @@ function results() {
             : `<span class="badge" data-state="${state}">${state}</span>`;
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
         return grid
-          ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}</div><div class="shelf-controls">${badge}${picker}${edit}</div></article>`
-          : `<article class="row">${picker}${title}${source}${chapters}${badge}${edit}</article>`;
+          ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badge}${picker}${edit}</div></article>`
+          : `<article class="row">${picker}${title}${source}${bookFileLabel(b)}${chapters}${badge}${edit}</article>`;
       })
       .join(
         "",
@@ -423,7 +426,7 @@ function editor() {
   const s = settings(b);
   const tracks = b.files.slice(trackPage * 30, trackPage * 30 + 30);
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master">${cover(b)}<div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
+    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("options:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
     <div class="summary"><h2>File order</h2>${button("options:" + b.id, "Metadata & chapters", "edit")}</div>
     ${tracks
       .map((file, j) => {
@@ -490,12 +493,51 @@ function refresh() {
 }
 
 const panel = $("#panel");
+const discard = $("#discard");
+const formState = (form) => JSON.stringify([...new FormData(form)]);
+function cancelPanel() {
+  const form = panel.querySelector("form");
+  if (form?.dataset.saving) return;
+  if (form?.dataset.initial && formState(form) !== form.dataset.initial) {
+    discard.showModal();
+    return;
+  }
+  reviewing = null;
+  panel.close();
+}
+panel.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  cancelPanel();
+});
+$("#keep").onclick = () => discard.close();
+$("#lose").onclick = () => {
+  reviewing = null;
+  discard.close();
+  panel.close();
+};
+document.addEventListener("keydown", (event) => {
+  if (!panel.open || discard.open) return;
+  if (event.key !== "Enter" || event.isComposing) return;
+  const form = panel.querySelector("form");
+  const submit = form?.querySelector("[type=submit]");
+  if (!submit) return;
+  if (event.ctrlKey) {
+    event.preventDefault();
+    if (!event.repeat && !submit.disabled) form.requestSubmit(submit);
+  } else if (
+    event.target.tagName !== "SELECT" &&
+    event.target.type !== "button"
+  ) {
+    event.preventDefault();
+  }
+});
 function modal(title, html, save, label = "Save") {
   panel.innerHTML = `<form><div class="line"><h2>${escapeText(title)}</h2></div>${html}<p class="form-error" role="alert" hidden></p><footer>${button("close", save ? "Cancel" : "Close")}${save ? '<button class="primary" type="submit">' + escapeText(label) + "</button>" : ""}</footer></form>`;
   const form = panel.querySelector("form");
   form.onsubmit = async (event) => {
     event.preventDefault();
-    if (!save) return;
+    if (!save || form.dataset.saving) return;
+    form.dataset.saving = "true";
     const submit = form.querySelector("[type=submit]");
     submit.disabled = true;
     showFormError("");
@@ -510,10 +552,13 @@ function modal(title, html, save, label = "Save") {
         showFormError(errorMessage(error));
       else notify(errorMessage(error));
     } finally {
+      delete form.dataset.saving;
       submit.disabled = false;
     }
   };
+  if (save) form.dataset.initial = formState(form);
   if (!panel.open) panel.showModal();
+  panel.scrollTop = 0;
 }
 
 function showFormError(message) {
@@ -567,11 +612,10 @@ function settingsForm(type, b, bookshelf) {
   };
   const destination =
     target.destination === SOURCE_FOLDER ? "" : target.destination || "";
-  const placeholder = app
-    ? "Choose a folder"
-    : inherited.destination || "No default folder selected";
+  const folderConfig = { app, destination, inherited: inherited.destination };
   const metadata = b
-    ? field("title", "Title", b.title) +
+    ? bookArtFields(b) +
+      field("title", "Title", b.title) +
       field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) +
       field("year", "Year", b.year ?? b.tags?.year) +
       '<label>Chapter source<select name="chapter">' +
@@ -607,7 +651,7 @@ function settingsForm(type, b, bookshelf) {
     ) +
     choice("format", "Output format", ["M4B", "MP3"]) +
     choice("quality", "Audio quality", QUALITIES) +
-    `<div class="path-picker"><label>Output folder<input name="destination" value="${escapeText(destination)}" placeholder="${escapeText(placeholder)}" readonly></label>${button("chooseDestination", "Browse…", "folder")}${destination ? button("clearDestination", "Clear") : ""}</div>` +
+    folderPicker(folderConfig) +
     check(
       "source",
       "Write beside source files",
@@ -616,11 +660,6 @@ function settingsForm(type, b, bookshelf) {
     choice("pattern", "File naming", ["Author / Title", "Title"]) +
     (app
       ? check(
-          "copyCompanions",
-          "Copy companion books beside converted audio",
-          prefs.copyCompanions,
-        ) +
-        check(
           "resume",
           "Reopen the last saved library at startup",
           prefs.resume,
@@ -657,7 +696,7 @@ function settingsForm(type, b, bookshelf) {
     }
     const values = {};
     for (const key of conversionFields) {
-      const value = data[key].trim();
+      const value = (data[key] ?? "").trim();
       if (value && !value.startsWith(inherit)) values[key] = value;
     }
     if (data.source) values.destination = SOURCE_FOLDER;
@@ -668,7 +707,7 @@ function settingsForm(type, b, bookshelf) {
           conversionFields.map((key) => [key, DEFAULTS[key]]),
         ),
         ...values,
-        copyCompanions: Boolean(data.copyCompanions),
+        folders: readFolders(form),
         resume: Boolean(data.resume),
         flat: data.flat,
         nested: data.nested,
@@ -679,6 +718,7 @@ function settingsForm(type, b, bookshelf) {
       Object.assign(target, values);
       if (bookshelf) bookshelf.disabled = Boolean(data.disabled);
       if (b) {
+        applyBookArt(form, b, data);
         if (b.title !== data.title.trim()) b.editedTitle = true;
         b.title = data.title.trim();
         for (const key of ["narrator", "year"]) {
@@ -695,17 +735,23 @@ function settingsForm(type, b, bookshelf) {
     }
     await refreshExisting();
   });
+  const form = panel.querySelector("form");
+  bindFolderPicker(form, folderConfig);
   if (b) {
+    bindBookArt(form, b);
     for (const key of ["author", "genre"])
       panel.querySelector("[name=" + key + "]").placeholder = inherited[key];
   }
   const source = panel.querySelector("[name=source]");
   const updateDestination = () => {
-    for (const element of panel.querySelectorAll(".path-picker button"))
+    for (const element of form.querySelectorAll(
+      "[name=destination],[data-folder-browse]",
+    ))
       element.disabled = source.checked;
   };
   source.onchange = updateDestination;
   updateDestination();
+  form.dataset.initial = formState(form);
   const reset = panel.querySelector('[data-do="resetDefaults"]');
   if (reset)
     reset.onclick = () => {
@@ -714,6 +760,8 @@ function settingsForm(type, b, bookshelf) {
         if (input.tagName === "SELECT") input.selectedIndex = 0;
         else input.value = "";
       }
+      if (form.elements.copyFiles) form.elements.copyFiles.checked = true;
+      form.elements.destination.dispatchEvent(new Event("change"));
       source.checked = false;
       updateDestination();
     };
@@ -747,7 +795,7 @@ async function action(key, arg, element) {
   const picked = () => books.filter((book) => selected.has(book.id));
   switch (key) {
     case "close":
-      panel.close();
+      cancelPanel();
       return;
     case "resetDefaults":
       return;
@@ -844,32 +892,6 @@ async function action(key, arg, element) {
       if (editing) await saveLibrary();
       await refreshExisting();
       render();
-      return;
-    case "chooseDestination": {
-      element.disabled = true;
-      try {
-        const input = panel.querySelector("[name=destination]");
-        const path = await chooseFolder(input.value);
-        if (path && panel.contains(input)) {
-          input.value = path;
-          let clear = panel.querySelector('[data-do="clearDestination"]');
-          if (!clear) {
-            element.insertAdjacentHTML(
-              "afterend",
-              button("clearDestination", "Clear"),
-            );
-            clear = panel.querySelector('[data-do="clearDestination"]');
-          }
-          clear.hidden = false;
-        }
-      } finally {
-        element.disabled = false;
-      }
-      return;
-    }
-    case "clearDestination":
-      panel.querySelector("[name=destination]").value = "";
-      element.hidden = true;
       return;
     case "groups":
       modal(
@@ -987,9 +1009,6 @@ async function action(key, arg, element) {
             : picked(),
         key,
       );
-      return;
-    case "reviewFolder":
-      await chooseReviewFolder();
       return;
     case "startQueue":
       await startQueue();

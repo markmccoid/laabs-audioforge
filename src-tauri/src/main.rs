@@ -109,6 +109,7 @@ fn main() {
             book_extras,
             list_documents,
             metadata::inspect_book,
+            metadata::preview_cover,
             existing_outputs,
             convert,
             cancel_conversion,

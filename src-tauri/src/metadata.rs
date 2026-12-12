@@ -191,6 +191,25 @@ fn probe(path: &Path) -> Result<Probe, String> {
         .map_err(|error| format!("Could not read metadata for {}: {error}", path.display()))
 }
 
+#[tauri::command]
+pub async fn preview_cover(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let image = Path::new(&path);
+        let supported = image.extension().is_some_and(|ext| {
+            ["jpg", "jpeg", "png", "webp"]
+                .iter()
+                .any(|name| ext.eq_ignore_ascii_case(name))
+        });
+        if !supported || !image.is_absolute() || !image.is_file() {
+            return Err("Choose an available JPEG, PNG or WebP cover.".to_owned());
+        }
+        thumbnail(image, "0:v:0")
+            .ok_or_else(|| "Unable to read this image. Choose a different cover.".to_owned())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 fn thumbnail(path: &Path, stream: &str) -> Option<String> {
     let output = command("ffmpeg")
         .args([

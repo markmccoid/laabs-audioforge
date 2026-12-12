@@ -49,6 +49,7 @@ fn convert_real_excerpts() {
             narrator: "Narrator".into(),
             year: "2026".into(),
             companions: Vec::new(),
+            cover_path: None,
             chapters: vec!["Opening".into(), "Closing".into()],
             quality: "Adaptive · Balanced".into(),
         };

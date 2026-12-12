@@ -47,36 +47,28 @@ pub fn is_companion(path: &Path) -> bool {
     })
 }
 
-/// Files picked individually only own adjacent documents of the same stem.
+/// Files picked individually share all documents in their immediate directories.
 pub fn book_extras(files: &[String]) -> Extras {
     let Some(files) = absolute_files(files) else {
         return Extras::default();
     };
-    let mut stems_by_directory = HashMap::<&Path, HashSet<String>>::new();
-    for file in &files {
-        if let Some((folder, stem)) = sibling_key(file) {
-            stems_by_directory.entry(folder).or_default().insert(stem);
-        }
-    }
+    let directories: HashSet<_> = files.iter().filter_map(|file| file.parent()).collect();
 
     let mut companions = Vec::new();
-    for (folder, stems) in stems_by_directory {
+    for folder in directories {
         let Ok(entries) = read_folder(folder) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if is_companion(&path)
-                && entry.file_type().is_ok_and(|kind| kind.is_file())
-                && sibling_key(&path).is_some_and(|(_, stem)| stems.contains(&stem))
-            {
+            if is_companion(&path) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
                 companions.push(path);
             }
         }
     }
 
     let files: Vec<_> = files.iter().map(PathBuf::as_path).collect();
-    extras_from_disk(&files, common_parent(&files), companions)
+    extras_from_disk(&files, None, companions)
 }
 
 /// Explicit folder imports own companions throughout their selected folder.
@@ -104,10 +96,6 @@ fn absolute_files(files: &[String]) -> Option<Vec<PathBuf>> {
             (!path.components().any(|part| part == Component::ParentDir)).then_some(path)
         })
         .collect()
-}
-
-fn sibling_key(path: &Path) -> Option<(&Path, String)> {
-    Some((path.parent()?, path.file_stem()?.to_str()?.to_lowercase()))
 }
 
 fn extras_from_disk(files: &[&Path], folder: Option<&Path>, companions: Vec<PathBuf>) -> Extras {
@@ -239,12 +227,12 @@ fn assign_companions(
     companions: Vec<PathBuf>,
 ) -> Vec<Vec<PathBuf>> {
     let mut by_folder = HashMap::new();
-    let mut by_stem = HashMap::<_, Vec<usize>>::new();
+    let mut loose_by_folder = HashMap::<_, Vec<usize>>::new();
     for (index, (source, book)) in books.iter().enumerate() {
         if source == Path::new(&book.folder) {
             by_folder.insert(source.as_path(), index);
-        } else if let Some(key) = sibling_key(source) {
-            by_stem.entry(key).or_default().push(index);
+        } else if let Some(folder) = source.parent() {
+            loose_by_folder.entry(folder).or_default().push(index);
         }
     }
 
@@ -256,7 +244,10 @@ fn assign_companions(
             .find_map(|ancestor| by_folder.get(ancestor));
         if let Some(&index) = folder_owner {
             assigned[index].push(companion);
-        } else if let Some(owners) = sibling_key(&companion).and_then(|key| by_stem.get(&key)) {
+        } else if let Some(owners) = companion
+            .parent()
+            .and_then(|parent| loose_by_folder.get(parent))
+        {
             for &index in owners {
                 assigned[index].push(companion.clone());
             }

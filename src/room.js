@@ -58,7 +58,7 @@ function saveLibrary(snapshot = books) {
     folder: originalFolder,
   };
   const project = structuredClone({
-    version: 2,
+    version: 3,
     root,
     books: snapshot,
     groups,
@@ -114,6 +114,8 @@ async function openSaved(id) {
         book.editedTitle = book.title !== original;
         book.folderSource = path === book.folder;
       }
+    }
+    if (project.version < 3) {
       try {
         const scanned = await invoke("scan_library", {
           root: project.source,
@@ -317,11 +319,20 @@ async function refreshExisting() {
 const isPending = (job) =>
   ["Queued", "Converting", "Cancelling"].includes(job.status);
 
-async function review(list, mode) {
+async function review(
+  list,
+  mode,
+  destination = "",
+  copyChoices = new Map(),
+  initialState,
+) {
   const session = { list, mode, view, projectId: activeId };
   reviewing = session;
   if (!(await prepareReview(session))) return;
-  const targeted = list.map((book) => ({ book, path: output(book) }));
+  const targeted = list.map((book) => ({
+    book,
+    path: output(book, destination),
+  }));
   const found = await findExisting(targeted.map((item) => item.path));
   if (
     reviewing !== session ||
@@ -378,21 +389,28 @@ async function review(list, mode) {
         genre,
         narrator: book.narrator ?? book.tags?.narrator ?? "",
         year: book.year ?? book.tags?.year ?? "",
-        companions:
-          prefs.copyCompanions && settings(book).destination !== SOURCE_FOLDER
-            ? [...(book.companions || [])]
-            : [],
+        coverPath: book.coverPath || null,
+        companions: [...(book.companions || [])],
         quality,
         chapters: chapterNames(book),
       },
     });
   }
+  const picker = {
+    app: false,
+    destination,
+    inherited: mode === "singleReview" ? settings(list[0]).destination : "",
+    label: "Output folder for this conversion",
+    emptyLabel:
+      mode === "singleReview" ? undefined : "Use each book’s destination",
+  };
+  for (const b of list)
+    if (!copyChoices.has(bookKey(b)))
+      copyChoices.set(bookKey(b), b.copyFiles !== false);
   modal(
     "Review conversion",
     `<h2>${ready.length} ready · ${targeted.length - ready.length} skipped</h2>` +
-      (skipped.has("Output folder needed")
-        ? button("reviewFolder", "Choose default output folder", "folder")
-        : "") +
+      folderPicker(picker) +
       [...skipped]
         .map(
           ([reason, titles]) =>
@@ -408,11 +426,16 @@ async function review(list, mode) {
         )
         .join("") +
       (ready.length
-        ? `<details open><summary>Planned outputs</summary>${ready.map((job) => "<p>" + escapeText(job.path) + (job.request.companions.length ? " · " + count(job.request.companions.length, "companion file") : "") + "</p>").join("")}</details>`
+        ? `<details open><summary>Planned outputs</summary>${ready.map((job, i) => "<p>" + escapeText(job.path) + "</p>" + (job.request.companions.length ? check("copy-" + i, "Copy " + count(job.request.companions.length, "companion file"), copyChoices.get(job.key)) : "")).join("")}</details>`
         : "") +
       (targeted.length ? "" : "<p>No books match the current selection.</p>"),
     ready.length
-      ? () => {
+      ? (data) => {
+          if (reviewing !== session || data.destination !== destination)
+            throw new Error("Wait for the destination check to finish.");
+          ready.forEach((job, i) => {
+            if (!data["copy-" + i]) job.request.companions = [];
+          });
           jobs.push(...ready);
           selected.clear();
           reviewing = null;
@@ -421,18 +444,29 @@ async function review(list, mode) {
       : null,
     "Queue " + count(ready.length, "book"),
   );
-}
-
-async function chooseReviewFolder() {
-  const session = reviewing;
-  if (!session) return;
-  const path = await chooseFolder(
-    prefs.destination !== SOURCE_FOLDER ? prefs.destination : undefined,
-  );
-  if (!path || reviewing !== session || !panel.open) return;
-  await updatePreferences({ ...prefs, destination: path });
-  if (reviewing === session && panel.open)
-    await review(session.list, session.mode);
+  const form = panel.querySelector("form");
+  bindFolderPicker(form, picker);
+  // Rechecking a destination rebuilds the dialog. Keep the original cancel baseline.
+  form.dataset.initial = initialState ?? formState(form);
+  form.elements.destination.addEventListener("change", async () => {
+    const submit = form.querySelector("[type=submit]");
+    if (submit) submit.disabled = true;
+    ready.forEach((job, i) => {
+      const choice = form.elements["copy-" + i];
+      if (choice) copyChoices.set(job.key, choice.checked);
+    });
+    try {
+      await review(
+        list,
+        mode,
+        form.elements.destination.value,
+        copyChoices,
+        form.dataset.initial,
+      );
+    } catch (error) {
+      if (panel.contains(form)) showFormError(errorMessage(error));
+    }
+  });
 }
 
 function queueView() {

@@ -30,6 +30,8 @@ pub struct Conversion {
     pub chapters: Vec<String>,
     #[serde(default)]
     pub companions: Vec<String>,
+    #[serde(default)]
+    pub cover_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -166,20 +168,59 @@ impl Cover {
             })
             .or_else(|| {
                 let path = crate::metadata::sidecar_cover(files)?;
-                let copy_codec = path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        ["jpg", "jpeg", "png"]
-                            .iter()
-                            .any(|format| extension.eq_ignore_ascii_case(format))
-                    });
-                Some(Self {
-                    path,
-                    embedded_index: None,
-                    copy_codec,
-                })
+                Some(Self::from_image(path))
             })
+    }
+
+    fn from_image(path: PathBuf) -> Self {
+        let copy_codec = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                ["jpg", "jpeg", "png"]
+                    .iter()
+                    .any(|format| extension.eq_ignore_ascii_case(format))
+            });
+        Self {
+            path,
+            embedded_index: None,
+            copy_codec,
+        }
+    }
+
+    fn stage_selected(
+        source: &Path,
+        workspace: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<Self, String> {
+        process::check_canceled(cancel)?;
+        let staged_path = workspace
+            .join("selected-cover")
+            .with_extension(source.extension().unwrap_or_default());
+        let copied = File::open(source).and_then(|mut input| {
+            let mut staged = File::create(&staged_path)?;
+            io::copy(&mut input, &mut staged)
+        });
+        copied.map_err(|error| selected_cover_error(source, &error.to_string()))?;
+        let cover = Self::from_image(staged_path);
+
+        // Decode the staged image so a corrupt JPEG or PNG cannot slip through stream copy.
+        let mut command = process::command("ffmpeg");
+        command.args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-xerror",
+            "-abort_on",
+            "empty_output",
+        ]);
+        cover.add_input(&mut command);
+        command
+            .args(["-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"])
+            .stdout(Stdio::null());
+        process::run(&mut command, cancel, |_| {})
+            .map_err(|error| selected_cover_error(source, &error))?;
+        Ok(cover)
     }
 
     fn add_input(&self, command: &mut std::process::Command) {
@@ -230,6 +271,11 @@ pub fn convert(
     ensure_unused_output(&output)?;
     let staging_parent = existing_parent(parent)?;
     let companion_files = companions::plan(&request.companions, parent)?;
+    let selected_cover = request
+        .cover_path
+        .as_deref()
+        .map(selected_cover_path)
+        .transpose()?;
 
     let last_progress = Cell::new(0);
     let update_progress = |percent| {
@@ -256,10 +302,13 @@ pub fn convert(
     }
     let settings = AudioSettings::select(&request.quality, &sources)?;
     let total_seconds = sources.iter().map(Probe::estimated_seconds).sum::<f64>();
-    let cover = Cover::find(&inputs, &sources, &request.files);
+    let cover_bytes = selected_cover
+        .as_ref()
+        .map_or(0, |(_, bytes)| bytes.saturating_mul(2));
     let bytes = settings
         .estimated_bytes(total_seconds)
-        .saturating_add(companions::bytes(&companion_files));
+        .saturating_add(companions::bytes(&companion_files))
+        .saturating_add(cover_bytes);
     check_space(staging_parent, bytes)?;
     process::check_canceled(cancel)?;
     let workspace = tempfile::Builder::new()
@@ -268,6 +317,10 @@ pub fn convert(
         .map_err(|error| {
             format!("Could not create temporary files in the output folder: {error}")
         })?;
+    let cover = match selected_cover {
+        Some((path, _)) => Some(Cover::stage_selected(&path, workspace.path(), cancel)?),
+        None => Cover::find(&inputs, &sources, &request.files),
+    };
 
     // A single lossless PCM stream avoids codec padding between inputs. Counting
     // the decoded frames gives chapter boundaries on the exact output timeline.
@@ -374,6 +427,41 @@ pub fn convert(
 
 fn absolute_path(filename: &str) -> Result<PathBuf, String> {
     path::absolute(filename).map_err(|error| format!("Invalid file path '{filename}': {error}"))
+}
+
+fn selected_cover_path(filename: &str) -> Result<(PathBuf, u64), String> {
+    let path = absolute_path(filename)?;
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["jpg", "jpeg", "png", "webp"]
+                .iter()
+                .any(|format| extension.eq_ignore_ascii_case(format))
+        })
+    {
+        return Err(selected_cover_error(
+            &path,
+            "Choose a JPEG, PNG, or WebP image.",
+        ));
+    }
+    let metadata =
+        fs::metadata(&path).map_err(|error| selected_cover_error(&path, &error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(selected_cover_error(&path, "Choose an image file."));
+    }
+    Ok((path, metadata.len()))
+}
+
+fn selected_cover_error(path: &Path, error: &str) -> String {
+    if error == process::CANCELED {
+        error.to_owned()
+    } else {
+        format!(
+            "Could not read the selected cover '{}'. {error}",
+            path.display()
+        )
+    }
 }
 
 fn check_space(folder: &Path, estimated_bytes: u64) -> Result<(), String> {

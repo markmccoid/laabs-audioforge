@@ -84,6 +84,10 @@ async function inspectSource(book) {
     book.chapter = book.detected;
   }
   inspected.add(book);
+  if (book.coverPath && !customArt.has(book)) {
+    const image = await invoke("preview_cover", { path: book.coverPath });
+    customArt.set(book, image);
+  }
   const destination = output(book);
   if (destination && books[book.id] === book) {
     const key = pathKey(destination);
@@ -114,11 +118,13 @@ function showDetails(book) {
     duration ? Math.floor(duration / 60) + "h " + (duration % 60) + "m" : "",
     book.year ?? tags.year,
     tags.chapterCount ? count(tags.chapterCount, "embedded chapter") : "",
-    tags.coverSource === "embedded"
-      ? "Embedded artwork"
-      : tags.coverSource === "folder"
-        ? "Folder artwork"
-        : "",
+    book.coverPath
+      ? "Custom cover"
+      : tags.coverSource === "embedded"
+        ? "Embedded artwork"
+        : tags.coverSource === "folder"
+          ? "Folder artwork"
+          : "",
   ];
   return (
     "<p>" +
@@ -200,4 +206,95 @@ async function prepareReview(session) {
   if (!active()) return false;
   panel.close();
   return true;
+}
+
+const customArt = new WeakMap();
+
+function bookFileLabel(book) {
+  const files = book.companions || [];
+  const total = files.length;
+  const detail = files.map(basename).join("\n") || "No companion files";
+  return `<span class="book-files" title="${escapeText(detail)}" aria-label="${count(total, "companion file")}">${icon("book")} ${total}</span>`;
+}
+
+function bookArtFields(book) {
+  const src = customArt.get(book) || thumbnails.get(book);
+  return (
+    `<section class="cover-field">
+    <img alt="Output cover" ${src ? 'src="' + src + '"' : "hidden"}>
+    <div><small>OUTPUT COVER</small>
+    <input type="hidden" name="coverPath" value="${escapeText(book.coverPath)}">
+    <p class="cover-name"></p>
+    <div class="actions"><button type="button" class="replace-art">Choose image…</button><button type="button" class="restore-art">Restore original</button></div>
+    </div></section>` +
+    (book.companions?.length
+      ? check(
+          "copyFiles",
+          "Copy " +
+            count(book.companions.length, "companion file") +
+            " with this book",
+          book.copyFiles !== false,
+        )
+      : "")
+  );
+}
+
+function bindBookArt(form, book) {
+  const input = form.elements.coverPath;
+  const image = form.querySelector(".cover-field img");
+  const choose = form.querySelector(".replace-art");
+  const restore = form.querySelector(".restore-art");
+  const submit = form.querySelector("[type=submit]");
+  function preview(path, src) {
+    input.value = path;
+    restore.hidden = !path;
+    image.hidden = !src;
+    if (src) image.src = src;
+    else image.removeAttribute("src");
+    const label = form.querySelector(".cover-name");
+    label.textContent = path
+      ? basename(path)
+      : book.tags?.coverSource
+        ? "Original artwork"
+        : "No original artwork";
+    label.title = path;
+  }
+  preview(input.value, customArt.get(book) || thumbnails.get(book));
+  restore.onclick = () => {
+    showFormError("");
+    preview("", thumbnails.get(book));
+  };
+  choose.onclick = async () => {
+    choose.disabled = restore.disabled = submit.disabled = true;
+    try {
+      const path = await native.dialog.open({
+        title: "Choose output cover",
+        multiple: false,
+        filters: [
+          { name: "Cover images", extensions: ["jpg", "jpeg", "png", "webp"] },
+        ],
+      });
+      if (!path || !form.isConnected) return;
+      const src = await invoke("preview_cover", { path });
+      if (form.isConnected) {
+        showFormError("");
+        preview(path, src);
+      }
+    } catch (error) {
+      if (form.isConnected) showFormError(errorMessage(error));
+    } finally {
+      choose.disabled = restore.disabled = submit.disabled = false;
+      if (form.isConnected && panel.open && !discard.open) choose.focus();
+    }
+  };
+}
+
+function applyBookArt(form, book, data) {
+  if (book.companions?.length) book.copyFiles = Boolean(data.copyFiles);
+  if ((book.coverPath || "") === data.coverPath) return;
+  book.coverPath = data.coverPath;
+  if (book.coverPath)
+    customArt.set(book, form.querySelector(".cover-field img").src);
+  else customArt.delete(book);
+  if (inspected.has(book)) readErrors.delete(book);
 }

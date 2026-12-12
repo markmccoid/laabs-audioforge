@@ -56,6 +56,7 @@ fn request(files: &[&Path], output: &Path, chapter_names: &[&str]) -> Conversion
         quality: "Adaptive · Balanced".into(),
         chapters: chapter_names.iter().map(|title| (*title).into()).collect(),
         companions: Vec::new(),
+        cover_path: None,
     }
 }
 
@@ -172,13 +173,11 @@ fn picture(path: &Path, size: &str) {
     );
 }
 
-#[test]
-fn preserves_embedded_cover_narrator_and_year_in_both_formats() {
-    let (directory, first) = one_source();
-    let cover = directory.path().join("embedded picture.png");
-    let source = directory.path().join("With cover.m4b");
+fn source_with_art(directory: &Path) -> PathBuf {
+    let cover = directory.join("embedded picture.png");
+    let source = directory.join("With cover.m4b");
     picture(&cover, "40x24");
-    picture(&directory.path().join("Cover.jpg"), "80x48");
+    picture(&directory.join("Cover.jpg"), "80x48");
     ffmpeg_sample(
         &source,
         "sine=duration=1",
@@ -199,6 +198,13 @@ fn preserves_embedded_cover_narrator_and_year_in_both_formats() {
             "ipod",
         ],
     );
+    source
+}
+
+#[test]
+fn preserves_embedded_cover_narrator_and_year_in_both_formats() {
+    let (directory, first) = one_source();
+    let source = source_with_art(directory.path());
     for (extension, narrator_tag) in [("m4b", "composer"), ("mp3", "narrator")] {
         let output = directory.path().join(format!("Book.{extension}"));
         let mut job = request(&[&first, &source], &output, &[]);
@@ -220,6 +226,62 @@ fn preserves_embedded_cover_narrator_and_year_in_both_formats() {
         assert_eq!(media["format"]["tags"]["date"], "2025");
         assert_eq!(media["chapters"].as_array().unwrap().len(), 2);
         assert!(chapter_time(&media["format"], "duration") > 1.9);
+    }
+    assert_no_workspace(directory.path());
+}
+
+#[test]
+fn exports_the_selected_cover_instead_of_source_artwork() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = source_with_art(directory.path());
+    for (format, image, codec) in [
+        ("m4b", "jpeg", "mjpeg"),
+        ("mp3", "webp", "mjpeg"),
+        ("mp3", "png", "png"),
+    ] {
+        let replacement = directory.path().join(format!("Replacement.{image}"));
+        picture(&replacement, "64x32");
+        let output = directory.path().join(format!("Book-{image}.{format}"));
+        let mut job = request(&[&source], &output, &[]);
+        job.cover_path = Some(replacement.to_string_lossy().into_owned());
+        convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+        let media = inspect(&output);
+        let mut pictures = media["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|stream| stream["codec_type"] == "video");
+        let art = pictures.next().unwrap();
+        assert!(pictures.next().is_none());
+        assert_eq!(art["disposition"]["attached_pic"], 1);
+        assert_eq!(art["codec_name"], codec);
+        assert_eq!(art["width"], 64);
+        assert_eq!(art["height"], 32);
+        assert!(chapter_time(&media["format"], "duration") > 0.9);
+    }
+    assert_no_workspace(directory.path());
+}
+
+#[test]
+fn rejects_missing_or_bad_selected_covers_without_falling_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = source_with_art(directory.path());
+    let corrupt = directory.path().join("Corrupt.png");
+    fs::write(&corrupt, b"not an image").unwrap();
+    let unsupported = directory.path().join("Cover.gif");
+    for invalid in [directory.path().join("Missing.png"), corrupt, unsupported] {
+        let folder = directory.path().join("Exports");
+        let output = folder.join("Book.m4b");
+        let mut job = request(&[&source], &output, &[]);
+        job.cover_path = Some(invalid.to_string_lossy().into_owned());
+        let error = convert(job, &AtomicBool::new(false), |_| {}).unwrap_err();
+        assert!(error.contains("selected cover"), "{error}");
+        assert!(
+            error.contains(&*invalid.file_name().unwrap().to_string_lossy()),
+            "{error}"
+        );
+        assert!(!folder.exists());
     }
     assert_no_workspace(directory.path());
 }
@@ -263,6 +325,10 @@ fn embeds_sidecar_art_and_keeps_existing_companions() {
         b"supplement"
     );
     assert_eq!(fs::read(existing).unwrap(), b"existing guide");
+    assert_eq!(
+        fs::read(destination.join("Guide (2).pdf")).unwrap(),
+        b"source guide"
+    );
     assert_eq!(fs::read(guide).unwrap(), b"source guide");
     assert!(sidecar.is_file());
     assert_no_workspace(&destination);

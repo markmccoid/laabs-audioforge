@@ -1,0 +1,68 @@
+.output-folder-picker {
+  display: grid;
+  gap: 12px;
+}
+
+.output-folder-selection {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+}
+
+.output-folder-selection label {
+  flex: 1;
+  min-width: 0;
+}
+
+.output-folder-selection select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saved-output-folders {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 12px 12px;
+}
+
+.saved-output-folders legend {
+  padding: 0 5px;
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.saved-output-folder {
+  display: grid;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.saved-output-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+}
+
+.saved-output-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: end;
+}
+
+.saved-output-actions button,
+.saved-output-folders [data-folder-add] {
+  padding: 6px 10px;
+}
+
+.saved-output-folders [data-folder-add] {
+  margin-top: 10px;
+}
+
+@media (max-width: 380px) {
+  .saved-output-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

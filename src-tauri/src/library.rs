@@ -693,7 +693,8 @@ mod tests {
             "Loose.m4b",
             "loose.PDF",
             "Other.m4b",
-            "Unrelated.epub",
+            "Supplement.epub",
+            "Unassigned/Not adjacent.pdf",
             "Folder/Book.part.m4b",
             "Folder/Art.jpg",
             "Folder/Documents/Guide.azw3",
@@ -732,13 +733,14 @@ mod tests {
             })
         );
         assert_eq!(serialized[1]["title"], "Loose");
-        assert_eq!(
-            serialized[1]["companions"],
-            json!([path_text(&root.join("loose.PDF"))])
-        );
+        let shared_companions = json!([
+            path_text(&root.join("loose.PDF")),
+            path_text(&root.join("Supplement.epub"))
+        ]);
+        assert_eq!(serialized[1]["companions"], shared_companions);
         assert_eq!(serialized[1]["history"]["convertedAt"], first);
         assert_eq!(serialized[2]["title"], "Other");
-        assert_eq!(serialized[2]["companions"], json!([]));
+        assert_eq!(serialized[2]["companions"], shared_companions);
         assert!(serialized[2]["history"].is_null());
     }
 
@@ -778,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_folder_and_loose_file_discover_their_own_documents() {
+    fn loose_files_discover_adjacent_documents_and_folders_discover_recursively() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         for path in [
@@ -797,7 +799,10 @@ mod tests {
         let loose = book_extras(&files);
         assert_eq!(
             loose.companions.iter().map(Path::new).collect::<Vec<_>>(),
-            [root.join("Book/Disc 1/AUDIO.MOBI")]
+            [
+                root.join("Book/Disc 1/AUDIO.MOBI"),
+                root.join("Book/Disc 1/Other.pdf"),
+            ]
         );
         assert!(loose.history.is_none());
 

@@ -9,12 +9,22 @@
     <link rel="stylesheet" href="room.css" />
     <script defer src="app.js"></script>
     <script defer src="details.js"></script>
+    <link rel="stylesheet" href="folders.css" />
+    <script defer src="folders.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body data-design="fieldguide">
     <a class="skip" href="#main">Skip to workspace</a>
     <div id="app"></div>
     <dialog id="panel"></dialog>
+    <dialog id="discard" aria-labelledby="discard-title">
+      <h2 id="discard-title">Discard changes?</h2>
+      <p>Canceling will lose your unsaved changes.</p>
+      <footer>
+        <button id="keep" autofocus>Keep editing</button
+        ><button id="lose" class="primary">Discard changes</button>
+      </footer>
+    </dialog>
     <div id="notice" role="status"></div>
   </body>
 </html>

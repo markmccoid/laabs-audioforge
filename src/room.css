@@ -328,3 +328,78 @@ dialog details p {
 .documents span {
   overflow-wrap: anywhere;
 }
+
+.editor-art button {
+  width: 100%;
+  margin-top: 10px;
+  font-size: 12px;
+  padding: 8px 4px;
+}
+.editor-art button svg {
+  width: 14px;
+}
+.cover-field {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  background: var(--light);
+  border-radius: var(--radius);
+}
+.cover-field img {
+  width: 88px;
+  max-height: 110px;
+  object-fit: contain;
+}
+.cover-field p {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cover-field button {
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.cover-field button[hidden] {
+  display: none;
+}
+#discard {
+  max-width: 390px;
+}
+#discard footer {
+  padding-bottom: 0;
+}
+#lose {
+  background: #8b392a;
+}
+.book-files {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--sub);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.book-files svg {
+  width: 15px;
+}
+.shelf-details .book-files {
+  margin-left: auto;
+  padding-left: 4px;
+}
+.table .row {
+  grid-template-columns: 20px minmax(130px, 1fr) 60px 48px 96px 90px 28px;
+}
+.table .head {
+  letter-spacing: 0.6px;
+}
+dialog .check {
+  font-size: 13px;
+}
+dialog form > footer {
+  position: sticky;
+  bottom: -25px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 16px 0;
+}
