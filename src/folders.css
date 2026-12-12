@@ -14,9 +14,25 @@
   min-width: 0;
 }
 
+#finalDestination,
 .output-folder-selection select {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+#finalDestination {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  font-size: 14px;
+}
+
+#finalOutput {
+  margin: 8px 0 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--sub);
 }
 
 .saved-output-folders {

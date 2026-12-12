@@ -7,9 +7,9 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "label":"main", "title":"LAABS Audioforge", "width":1280, "height":840, "minWidth":900, "minHeight":620 }
+      { "label":"main", "dragDropEnabled":false, "title":"LAABS Audioforge", "width":1280, "height":840, "minWidth":900, "minHeight":620 }
     ],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'" }
+    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob: https://*.mzstatic.com; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'" }
   },
   "bundle": { "active":true, "targets":["nsis"], "icon":["icons/32x32.png","icons/128x128.png","icons/icon.ico"] }
 }

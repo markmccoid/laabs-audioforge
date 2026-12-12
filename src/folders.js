@@ -40,8 +40,8 @@ function outputFolderOptions(destination) {
   return folders;
 }
 
-function folderPickerOption({ name, path, index }, selected) {
-  return `<option value="${escapeText(path)}" title="${escapeText(path)}"${index == null ? "" : ' data-folder-index="' + index + '"'}${selected ? " selected" : ""}>${escapeText(name)}</option>`;
+function folderPickerOption({ name, path, index, title = path }, selected) {
+  return `<option value="${escapeText(path)}" title="${escapeText(title)}"${index == null ? "" : ' data-folder-index="' + index + '"'}${selected ? " selected" : ""}>${escapeText(name)}</option>`;
 }
 
 function folderPickerButton(action, label, symbol = "") {
@@ -58,12 +58,12 @@ function savedOutputFolderRow({ name = "", path = "", index }) {
   </div>`;
 }
 
-function folderPicker({
+function folderMenu({
   app = false,
   destination = "",
   inherited = "",
-  label,
   emptyLabel,
+  source,
 } = {}) {
   const folders = outputFolderOptions(destination);
   const inheritedPath = app
@@ -88,15 +88,70 @@ function folderPicker({
   const selectedFolder = folders.find(
     ({ path }) => outputFolderKey(path) === outputFolderKey(destination),
   );
-  const options =
-    `<option value="" title="${escapeText(inheritedPath)}">${escapeText(emptyText)}</option>` +
+  const fallbackTitle =
+    inheritedPath === SOURCE_FOLDER && source ? source : inheritedPath;
+  let options =
+    folderPickerOption({ name: emptyText, path: "", title: fallbackTitle }) +
     folders
       .map((folder) => folderPickerOption(folder, folder === selectedFolder))
       .join("");
+  let title = selectedFolder?.path || fallbackTitle;
+  if (source) {
+    const selected = destination === SOURCE_FOLDER;
+    options += folderPickerOption(
+      { name: SOURCE_FOLDER, path: SOURCE_FOLDER, title: source },
+      selected,
+    );
+    if (selected) title = source;
+  }
+  return { folders, options, title };
+}
+
+function finalPathPicker(book) {
+  const { options, title } = folderMenu({
+    destination: book.over.destination,
+    inherited: settings({ ...book, over: {} }).destination,
+    source: book.folder,
+  });
+  return `<label for="finalDestination"><small>FINAL PATH</small></label>
+    <select id="finalDestination" title="${escapeText(title)}" aria-describedby="finalOutput">${options}<option value="browse">Browse…</option></select>
+    <p id="finalOutput" aria-live="polite">${escapeText(output(book) || "Choose an output folder to continue.")}</p>`;
+}
+
+async function changeFinalPath(select) {
+  const book = current();
+  let path = select.value;
+  if (path === "browse") {
+    // Keep the current destination visible if the picker is canceled.
+    select.selectedIndex = select.querySelector("option[selected]")?.index ?? 0;
+    const initial = settings(book).destination;
+    path = await chooseFolder(
+      initial === SOURCE_FOLDER ? book.folder : initial,
+    );
+    if (!path || current() !== book || view !== "book") return;
+  }
+  if (path) book.over.destination = path;
+  else delete book.over.destination;
+  $("#finalPath").innerHTML = finalPathPicker(book);
+  $("#finalDestination").focus({ preventScroll: true });
+  if (!editing) return;
+  const destination = output(book);
+  await saveLibrary();
+  if (!destination) return;
+  const found = await findExisting([destination]);
+  if (books[book.id] !== book || output(book) !== destination) return;
+  const key = pathKey(destination);
+  if (found.has(key)) existing.add(key);
+  else existing.delete(key);
+  refresh();
+}
+
+function folderPicker({ app = false, label, ...config } = {}) {
+  const { folders, title, options } = folderMenu({ app, ...config });
 
   return `<section class="output-folder-picker" data-output-folder-picker>
     <div class="output-folder-selection">
-      <label>${escapeText(label || (app ? "Default output folder" : "Output folder"))}<select name="destination" title="${escapeText(selectedFolder?.path || inheritedPath)}">${options}</select></label>
+      <label>${escapeText(label || (app ? "Default output folder" : "Output folder"))}<select name="destination" title="${escapeText(title)}">${options}</select></label>
       ${app ? "" : folderPickerButton("browse", "Browse…", "folder")}
     </div>
     ${

@@ -14,6 +14,7 @@ const icons = {
   folder: "M2 6q0-2 2-2h5l3 3h8q2 0 2 2v10H2z",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6",
   plus: "M5 12h14M12 5v14",
+  refresh: "M3 10a9 9 0 0 1 15-5l3 3m0-6v6h-6M21 14a9 9 0 0 1-15 5l-3-3m0 6v-6h6",
   next: "M4 12h16m-6-6 6 6-6 6",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   list: "M3 5h18M3 12h18M3 19h18",
@@ -367,7 +368,7 @@ function homeView() {
 function libraryView() {
   if (!activeId)
     return `<header><h1>Library</h1></header><div class="empty"><h2>Open an audiobook library</h2><p>Choose the folder that holds your books. AudioForge will scan it and save a library you can return to.</p>${button("open", "Open library folder", "folder", "primary")}${recent.length ? button("last", "Resume last library", "next") : ""}</div>`;
-  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("review", "Review conversion", "next", "primary")}</div></header>
+  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("review", "Review conversion", "next", "primary")}</div></header>
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
     <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
     <select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "Unavailable", "Exists", "Excluded", "Queued", "Converting", "Cancelled", "Failed", "Done"], filter)}</select>
@@ -388,7 +389,7 @@ function results() {
   const size = grid ? 20 : 40;
   page = Math.max(0, Math.min(page, Math.ceil(matched.length / size) - 1));
   const visible = matched.slice(page * size, (page + 1) * size);
-  return `<div class="summary"><b>${count(matched.length, "book")}</b>${visible.length ? button("pickpage", "Select page") : ""}${button("groups", "Bookshelves")}${button("rescan", "Rescan")}${button("save", "Save library", "save")}${button("sources", "Source files", "folder")}</div>
+  return `<div class="summary"><b>${count(matched.length, "book")}</b>${visible.length ? button("pickpage", "Select page") : ""}${button("groups", "Bookshelves")}${button("save", "Save library", "save")}${button("sources", "Source files", "folder")}</div>
     ${selected.size ? `<div class="selected">${selected.size} selected ${button("move", "Move")}${button("off", "Exclude")}${button("on", "Include")}${button("checked", "Review selected")}${button("clear", "Clear")}</div>` : ""}
     ${
       visible.length
@@ -426,7 +427,7 @@ function editor() {
   const s = settings(b);
   const tracks = b.files.slice(trackPage * 30, trackPage * 30 + 30);
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("options:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
+    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
     <div class="summary"><h2>File order</h2>${button("options:" + b.id, "Metadata & chapters", "edit")}</div>
     ${tracks
       .map((file, j) => {
@@ -437,7 +438,7 @@ function editor() {
       })
       .join("")}
     <footer>${trackPage ? button("earlier", "Previous") : ""}${(trackPage + 1) * 30 < b.files.length ? button("later", "Next") : ""}</footer></section>
-    <section class="inspector"><h2>Output</h2><div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><small>FINAL PATH</small><p>${escapeText(output(b) || "Choose an output folder to continue.")}</p>${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
+    <section class="inspector"><h2>Output</h2><div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
 }
 
 function sourceRows() {
@@ -511,12 +512,17 @@ panel.addEventListener("cancel", (event) => {
 });
 $("#keep").onclick = () => discard.close();
 $("#lose").onclick = () => {
+  if ($("#covers").open) {
+    discard.close();
+    $("#covers").close();
+    return;
+  }
   reviewing = null;
   discard.close();
   panel.close();
 };
 document.addEventListener("keydown", (event) => {
-  if (!panel.open || discard.open) return;
+  if (!panel.open || discard.open || $("#covers").open) return;
   if (event.key !== "Enter" || event.isComposing) return;
   const form = panel.querySelector("form");
   const submit = form?.querySelector("[type=submit]");
@@ -873,6 +879,9 @@ async function action(key, arg, element) {
     case "historyEdit":
       panel.close();
       return action("edit", arg);
+    case "cover":
+      openCoverPicker(b);
+      return;
     case "options":
       await scheduleRead(b, true);
       settingsForm("book", b);
@@ -1053,6 +1062,10 @@ document.addEventListener("input", ({ target }) => {
 });
 
 document.addEventListener("change", ({ target }) => {
+  if (target.id === "finalDestination") {
+    changeFinalPath(target).catch((error) => notify(errorMessage(error)));
+    return;
+  }
   if (target.id === "group") {
     group = target.value;
     page = 0;

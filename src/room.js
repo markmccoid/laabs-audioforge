@@ -628,14 +628,99 @@ async function rescanLibrary() {
   const previous = books;
   modal("Checking source folder", "<p>" + escapeText(originalFolder) + "</p>");
   const form = panel.querySelector("form");
-  const found = await invoke("scan_library", {
-    root: originalFolder,
-    flat: prefs.flat,
-    nested: prefs.nested,
-  });
-  if (!panel.open || !panel.contains(form) || activeId !== id) return;
+  const currentScan = () =>
+    panel.open && panel.contains(form) && activeId === id && books === previous;
+  let found;
+  try {
+    found = await invoke("scan_library", {
+      root: originalFolder,
+      flat: prefs.flat,
+      nested: prefs.nested,
+    });
+  } catch (error) {
+    if (currentScan()) throw error;
+    return;
+  }
+  if (!currentScan()) return;
   if (!found.length)
     throw new Error("No audio found. The saved library was kept.");
+  const { next, added, changed, missing, lostTracks } = planLibraryRefresh(
+    previous,
+    found,
+  );
+
+  async function applyRefresh() {
+    if (activeId !== id || books !== previous)
+      throw new Error("The active library changed. Please refresh again.");
+    // A new folder can shift every array index. Preserve selections by book key.
+    const picked = new Set(
+      previous.filter((book) => selected.has(book.id)).map(bookKey),
+    );
+    await saveLibrary(next);
+    books = next;
+    selected = new Set(
+      next.filter((book) => picked.has(bookKey(book))).map((book) => book.id),
+    );
+    await refreshExisting();
+  }
+
+  const summary = added + " new · " + changed + " updated";
+  if (missing.length || lostTracks.length) {
+    const details = (label, items) =>
+      items.length
+        ? "<details open><summary>" +
+          label +
+          "</summary><ul>" +
+          items.map((item) => "<li>" + escapeText(item) + "</li>").join("") +
+          "</ul></details>"
+        : "";
+    modal(
+      "Review library changes",
+      "<p>" +
+        summary +
+        "</p>" +
+        details(
+          "Remove missing books and their saved edits",
+          missing.map((book) => book.title),
+        ) +
+        details("Remove missing audio files from these books", lostTracks) +
+        "<p>Cancel to keep your saved library unchanged. No files will be deleted.</p>",
+      applyRefresh,
+      "Apply changes",
+    );
+    return;
+  }
+
+  if (added || changed) {
+    form.dataset.saving = "true";
+    const close = form.querySelector("button");
+    close.disabled = true;
+    try {
+      await applyRefresh();
+    } finally {
+      delete form.dataset.saving;
+      close.disabled = false;
+    }
+  } else {
+    // Retry offline sources and refresh visible metadata even if paths match.
+    for (const book of books) {
+      inspected.delete(book);
+      readErrors.delete(book);
+      thumbnails.delete(book);
+    }
+    await refreshExisting();
+    if (!currentScan()) return;
+  }
+  panel.close();
+  render();
+  notify(
+    added || changed
+      ? "Library refreshed · " + summary
+      : "Library is up to date.",
+  );
+}
+
+function planLibraryRefresh(previous, found) {
   const bySource = new Map(
     previous.map((b) => [pathKey(b.source || b.folder), b]),
   );
@@ -645,6 +730,7 @@ async function rescanLibrary() {
       .map((b) => [pathKey(b.files[0]), b]),
   );
   const kept = new Set();
+  const lostTracks = [];
   let changed = 0;
   const next = found.map((item, index) => {
     const fresh = newBook(item, index);
@@ -659,6 +745,8 @@ async function rescanLibrary() {
       if (inputs.has(key)) {
         ordered.push(inputs.get(key));
         inputs.delete(key);
+      } else {
+        lostTracks.push(old.title + " - " + relativePath(file, old.folder));
       }
     }
     if (
@@ -677,7 +765,6 @@ async function rescanLibrary() {
       source: item.source,
       companions: item.companions,
       history: item.history,
-      tags: undefined,
       folder: item.folder,
       files: customOrder ? [...ordered, ...inputs.values()] : item.files,
       detected: fresh.detected,
@@ -685,41 +772,5 @@ async function rescanLibrary() {
     };
   });
   const missing = previous.filter((b) => !kept.has(b));
-  const summary =
-    "<p>" +
-    (next.length - kept.size) +
-    " new · " +
-    changed +
-    " with changes · " +
-    missing.length +
-    " missing</p>";
-  if (!missing.length && !changed && next.length === kept.size) {
-    for (const book of books) {
-      inspected.delete(book);
-      readErrors.delete(book);
-      thumbnails.delete(book);
-    }
-    refresh();
-    modal("Library is up to date", summary);
-    return;
-  }
-  const warning = missing.length
-    ? "<details open><summary>Remove missing books and their saved edits</summary><ul>" +
-      missing.map((b) => "<li>" + escapeText(b.title) + "</li>").join("") +
-      "</ul></details>"
-    : "";
-  modal(
-    "Review library changes",
-    summary + warning,
-    async () => {
-      if (activeId !== id)
-        throw new Error("The active library changed. Please rescan.");
-      await saveLibrary(next);
-      books = next;
-      selected.clear();
-      page = 0;
-      await refreshExisting();
-    },
-    "Apply changes",
-  );
+  return { next, added: next.length - kept.size, changed, missing, lostTracks };
 }

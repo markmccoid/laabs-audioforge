@@ -244,7 +244,6 @@ function bindBookArt(form, book) {
   const image = form.querySelector(".cover-field img");
   const choose = form.querySelector(".replace-art");
   const restore = form.querySelector(".restore-art");
-  const submit = form.querySelector("[type=submit]");
   function preview(path, src) {
     input.value = path;
     restore.hidden = !path;
@@ -264,29 +263,18 @@ function bindBookArt(form, book) {
     showFormError("");
     preview("", thumbnails.get(book));
   };
-  choose.onclick = async () => {
-    choose.disabled = restore.disabled = submit.disabled = true;
-    try {
-      const path = await native.dialog.open({
-        title: "Choose output cover",
-        multiple: false,
-        filters: [
-          { name: "Cover images", extensions: ["jpg", "jpeg", "png", "webp"] },
-        ],
-      });
-      if (!path || !form.isConnected) return;
-      const src = await invoke("preview_cover", { path });
-      if (form.isConnected) {
-        showFormError("");
-        preview(path, src);
-      }
-    } catch (error) {
-      if (form.isConnected) showFormError(errorMessage(error));
-    } finally {
-      choose.disabled = restore.disabled = submit.disabled = false;
-      if (form.isConnected && panel.open && !discard.open) choose.focus();
-    }
-  };
+  choose.onclick = () =>
+    openCoverPicker(book, {
+      path: input.value,
+      image: image.hidden ? "" : image.src,
+      query: [
+        form.elements.title.value,
+        form.elements.author.value || settings(book).author,
+      ]
+        .filter(Boolean)
+        .join(" "),
+      apply: preview,
+    });
 }
 
 function applyBookArt(form, book, data) {

@@ -3,6 +3,7 @@
 mod engine;
 mod library;
 mod metadata;
+mod webart;
 
 #[tauri::command]
 async fn book_extras(
@@ -110,6 +111,8 @@ fn main() {
             list_documents,
             metadata::inspect_book,
             metadata::preview_cover,
+            webart::search_covers,
+            webart::import_cover,
             existing_outputs,
             convert,
             cancel_conversion,
