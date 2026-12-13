@@ -21,6 +21,8 @@ const icons = {
   edit: "M3 21l1-5L17 3l4 4L8 20zM14 6l4 4",
   check: "M4 12l5 5L20 6",
   save: "M4 3h13l4 4v14H3V3zM8 3v6h8V3M8 21v-7h8v7",
+  sun: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12 1v3m0 16v3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1M1 12h3m16 0h3M4.2 19.8l2.1-2.1m11.4-11.4 2.1-2.1",
+  moon: "M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z",
 };
 const icon = (k) =>
   `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[k]}"/></svg>`;
@@ -67,7 +69,37 @@ const DEFAULTS = {
   folders: [],
   resume: false,
   lastId: "",
+  theme: "System",
 };
+const THEMES = ["System", "Light", "Dark"];
+
+function normalizeTheme(value) {
+  return THEMES.includes(value) ? value : "System";
+}
+
+function effectiveTheme(value = prefs?.theme) {
+  const mode = normalizeTheme(value);
+  if (mode === "Dark") return "dark";
+  if (mode === "Light") return "light";
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
+function applyTheme(value = prefs?.theme) {
+  const mode = normalizeTheme(value);
+  const attr = mode.toLowerCase();
+  document.documentElement.dataset.theme = attr;
+  try {
+    localStorage.setItem("audioforge.theme", attr);
+  } catch {}
+}
+
+window
+  .matchMedia?.("(prefers-color-scheme: dark)")
+  .addEventListener?.("change", () => {
+    if (normalizeTheme(prefs?.theme) === "System") render();
+  });
 const QUALITIES = [
   "Adaptive · Balanced",
   "Adaptive · Smaller",
@@ -409,10 +441,11 @@ function navigation() {
       ),
     )
     .join("");
+  const dark = effectiveTheme() === "dark";
   return `<aside><div class="brand"><img src="librarian.png" alt="">AudioForge</div><nav aria-label="Workspace">${nav.map(([key, label]) => button(key, label, key, view === key ? "active" : "")).join("")}</nav>
     ${view === "home" && quickAccess ? '<section class="sidenav"><small>SAVED LIBRARIES</small>' + quickAccess + "</section>" : ""}
     ${activeId && ["library", "sources"].includes(view) ? '<section class="sidenav"><div class="line"><small>BOOKSHELVES</small>' + button("new", "+") + "</div>" + shelves + button("sources", "Source files", "list", view === "sources" ? "active" : "") + "</section>" : ""}
-    <div class="end">${button("settings", "Settings", "settings")}</div></aside>`;
+    <div class="end">${button("toggleTheme", dark ? "Light mode" : "Dark mode", dark ? "sun" : "moon")}${button("settings", "Settings", "settings")}</div></aside>`;
 }
 
 function render() {
@@ -737,6 +770,9 @@ function settingsForm(type, b, bookshelf) {
     : "";
   const html =
     metadata +
+    (app
+      ? select("theme", "Appearance", THEMES, normalizeTheme(prefs.theme))
+      : "") +
     field(
       "author",
       app ? "Default author" : "Author · blank uses default",
@@ -878,7 +914,9 @@ function settingsForm(type, b, bookshelf) {
         resume: Boolean(data.resume),
         flat: data.flat,
         nested: data.nested,
+        theme: normalizeTheme(data.theme),
       };
+      applyTheme(next.theme);
       await updatePreferences(next);
       await syncEngineConfig(next);
       await checkMediaToolsWarning();
@@ -1115,6 +1153,13 @@ async function action(key, arg, element) {
     case "settings":
       settingsForm("app");
       return;
+    case "toggleTheme": {
+      const nextTheme = effectiveTheme() === "dark" ? "Light" : "Dark";
+      applyTheme(nextTheme);
+      await updatePreferences({ ...prefs, theme: nextTheme });
+      render();
+      return;
+    }
     case "defaults":
       settingsForm(
         "defaults",

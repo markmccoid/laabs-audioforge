@@ -1,9 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="system">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>LAABS AudioForge</title>
+    <script>
+      try {
+        const saved = localStorage.getItem("audioforge.theme");
+        if (saved === "light" || saved === "dark" || saved === "system") {
+          document.documentElement.dataset.theme = saved;
+        }
+      } catch {}
+    </script>
+    <link rel="stylesheet" href="themes.css" />
     <link rel="stylesheet" href="design.css" />
     <link rel="icon" href="librarian.png" />
     <link rel="stylesheet" href="room.css" />

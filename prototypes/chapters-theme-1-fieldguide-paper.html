@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en" data-theme="fieldguide-paper">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Theme 1: Fieldguide Paper — Edit Chapters Prototype</title>
+    <link rel="stylesheet" href="themes-shared.css" />
+  </head>
+  <body>
+    <div class="proto-bar">
+      <strong>Theme 1: Fieldguide Paper (Refined Light)</strong>
+      <div class="proto-swatches">
+        <span class="swatch"><i style="background: var(--bg)"></i>Canvas</span>
+        <span class="swatch"><i style="background: var(--surface)"></i>Dialog</span>
+        <span class="swatch"><i style="background: var(--surface-nested)"></i>Card</span>
+        <span class="swatch"><i style="background: var(--input-bg)"></i>Input</span>
+        <span class="swatch"><i style="background: var(--btn-bg)"></i>Button</span>
+        <span class="swatch"><i style="background: var(--btn-disabled-bg)"></i>Disabled</span>
+        <span class="swatch"><i style="background: var(--accent)"></i>Primary</span>
+      </div>
+    </div>
+
+    <div class="panel-shell" role="dialog" aria-labelledby="dlg-title">
+      <form onsubmit="return false">
+        <div class="line">
+          <h2 id="dlg-title">Edit chapters</h2>
+          <small>The Way of Kings</small>
+        </div>
+
+        <div class="chapter-editor">
+          <div class="chapter-tools">
+            <label>Chapter source
+              <select>
+                <option selected>One per file</option>
+                <option>Disc folders</option>
+                <option>Embedded</option>
+              </select>
+            </label>
+            <label>Order by
+              <select>
+                <option>Source order</option>
+                <option>Filename</option>
+                <option>Date created</option>
+                <option selected>Manual order</option>
+              </select>
+            </label>
+            <button type="button" disabled title="Disabled while in Manual order">Reverse order</button>
+            <button type="button">Group selected</button>
+          </div>
+
+          <details class="chapter-bulk" open>
+            <summary>Find and replace</summary>
+            <div class="chapter-tools">
+              <label>Find<input id="findInput" type="text" placeholder="Text to find..." /></label>
+              <label>Replace with<input type="text" placeholder="Replacement..." /></label>
+              <label class="check"><input type="checkbox" />Match case</label>
+              <button id="replaceBtn" type="button" disabled>Replace all</button>
+            </div>
+          </details>
+
+          <details class="chapter-bulk">
+            <summary>Number chapters</summary>
+            <div class="chapter-tools">
+              <label>Starting number<input inputmode="numeric" value="1" /></label>
+              <label>Template<input value="Chapter {n}" /></label>
+              <button type="button">Apply numbering</button>
+            </div>
+          </details>
+
+          <details class="chapter-bulk">
+            <summary>Add prefix or suffix</summary>
+            <div class="chapter-tools">
+              <label>Prefix<input type="text" placeholder="e.g. Part 1 - " /></label>
+              <label>Suffix<input type="text" placeholder="e.g. (Unabridged)" /></label>
+              <button type="button">Apply</button>
+            </div>
+          </details>
+
+          <div class="chapter-tools">
+            <small role="status">4 chapters · 5 files</small>
+            <button type="button">Revert all names</button>
+          </div>
+
+          <div class="chapter-list">
+            <div class="chapter-row">
+              <div class="chapter-row-head">
+                <input type="checkbox" checked aria-label="Select chapter 1" />
+                <span class="chapter-handle" title="Drag to reorder">&#10303;</span>
+                <input data-chapter-title type="text" value="Prologue: To Kill" aria-label="Chapter 1 name" />
+                <button type="button">Revert</button>
+                <button type="button" disabled aria-label="Move chapter 1 up">&#8593;</button>
+                <button type="button" aria-label="Move chapter 1 down">&#8595;</button>
+              </div>
+              <ul>
+                <li><span>Disc 01\01_prologue_to_kill.mp3</span><button type="button" class="danger-subtle">Remove</button></li>
+              </ul>
+            </div>
+
+            <div class="chapter-row">
+              <div class="chapter-row-head">
+                <input type="checkbox" checked aria-label="Select chapter 2" />
+                <span class="chapter-handle" title="Drag to reorder">&#10303;</span>
+                <input data-chapter-title type="text" value="Chapter 1 — Stormblessed" aria-label="Chapter 2 name" />
+                <button type="button">Revert</button>
+                <button type="button" aria-label="Move chapter 2 up">&#8593;</button>
+                <button type="button" aria-label="Move chapter 2 down">&#8595;</button>
+                <button type="button">Ungroup</button>
+              </div>
+              <ul>
+                <li><span>Disc 01\02_stormblessed_part1.mp3</span><button type="button" class="danger-subtle">Remove</button></li>
+                <li><span>Disc 01\03_stormblessed_part2.mp3</span><button type="button" class="danger-subtle">Remove</button></li>
+              </ul>
+            </div>
+
+            <div class="chapter-row">
+              <div class="chapter-row-head">
+                <input type="checkbox" aria-label="Select chapter 3" />
+                <span class="chapter-handle" title="Drag to reorder">&#10303;</span>
+                <input data-chapter-title type="text" value="Chapter 2 — Honor is Dead" aria-label="Chapter 3 name" />
+                <button type="button">Revert</button>
+                <button type="button" aria-label="Move chapter 3 up">&#8593;</button>
+                <button type="button" aria-label="Move chapter 3 down">&#8595;</button>
+              </div>
+              <ul>
+                <li><span>Disc 01\04_honor_is_dead.mp3</span><button type="button" class="danger-subtle">Remove</button></li>
+              </ul>
+            </div>
+
+            <div class="chapter-row">
+              <div class="chapter-row-head">
+                <input type="checkbox" aria-label="Select chapter 4" />
+                <span class="chapter-handle" title="Drag to reorder">&#10303;</span>
+                <input data-chapter-title type="text" value="Chapter 3 — City of Bells" aria-label="Chapter 4 name" />
+                <button type="button">Revert</button>
+                <button type="button" aria-label="Move chapter 4 up">&#8593;</button>
+                <button type="button" disabled aria-label="Move chapter 4 down">&#8595;</button>
+              </div>
+              <ul>
+                <li><span>Disc 01\05_city_of_bells.mp3</span><button type="button" class="danger-subtle">Remove</button></li>
+              </ul>
+            </div>
+          </div>
+
+          <details class="removed-tray" open>
+            <summary>1 removed file</summary>
+            <ul>
+              <li><span>Disc 01\00_publisher_bumper.mp3</span><button type="button">Restore</button></li>
+            </ul>
+          </details>
+        </div>
+
+        <footer>
+          <button type="button">Cancel</button>
+          <button class="primary" type="submit">Save</button>
+        </footer>
+      </form>
+    </div>
+
+    <script>
+      const findInput = document.getElementById("findInput");
+      const replaceBtn = document.getElementById("replaceBtn");
+      findInput.addEventListener("input", () => {
+        replaceBtn.disabled = !findInput.value;
+      });
+    </script>
+  </body>
+</html>

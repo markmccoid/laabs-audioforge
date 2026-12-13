@@ -842,6 +842,7 @@ async function boot() {
   if (preferences.status === "fulfilled") {
     prefs = { ...DEFAULTS, ...preferences.value };
   }
+  applyTheme(prefs.theme);
   await syncEngineConfig(prefs);
   void checkMediaToolsWarning();
   if (cards.status === "fulfilled")

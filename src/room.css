@@ -23,17 +23,17 @@ body[data-design="fieldguide"] .brand {
   justify-content: space-between;
   gap: 12px;
   padding: 34px clamp(24px, 4vw, 70px);
-  background: #e7ecdf;
+  background: var(--welcome-bg);
   border-radius: 16px;
   min-height: 310px;
 }
 .welcome img {
   width: 34%;
   max-width: 315px;
-  filter: drop-shadow(0 12px 10px #32462b25);
+  filter: drop-shadow(0 12px 10px var(--welcome-shadow));
 }
 .welcome small {
-  color: #52694c;
+  color: var(--welcome-kicker);
   letter-spacing: 2px;
 }
 body[data-design="fieldguide"] .welcome h1 {
@@ -43,7 +43,7 @@ body[data-design="fieldguide"] .welcome h1 {
 .welcome p {
   max-width: 380px;
   font-size: 16px;
-  color: #455745;
+  color: var(--welcome-body);
 }
 .welcome .line {
   justify-content: start;
@@ -71,6 +71,7 @@ body[data-design="fieldguide"] .welcome h1 {
   justify-content: start;
   background: transparent;
   border: 0;
+  box-shadow: none;
   text-align: left;
   padding: 12px;
   gap: 20px;
@@ -186,7 +187,7 @@ body[data-design="fieldguide"] main {
   margin-top: 0;
 }
 .form-error {
-  color: #a43a2c;
+  color: var(--danger-fg);
   margin: 0;
 }
 .queue-job {
@@ -219,16 +220,12 @@ body[data-design="fieldguide"] main {
   align-items: center;
 }
 [data-state="Failed"] {
-  background: #fde7e2;
-  color: #a43a2c;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
 }
 [data-state="Cancelled"] {
-  background: #e5e7e9;
-  color: #515962;
-}
-button:disabled {
-  cursor: default;
-  opacity: 0.6;
+  background: var(--neutral-bg);
+  color: var(--neutral-fg);
 }
 dialog summary + p,
 dialog details p {
@@ -278,7 +275,7 @@ dialog details p {
   object-fit: contain;
   aspect-ratio: 1;
   border-radius: 5px;
-  box-shadow: 0 4px 12px #14291e22;
+  box-shadow: var(--shadow-art);
 }
 .shelf .art {
   margin-bottom: 14px;
@@ -306,12 +303,12 @@ dialog details p {
   margin: 7px 0;
 }
 .badge.prior {
-  color: #23536c;
-  background: #dcebf0;
+  color: var(--info-fg);
+  background: var(--info-bg);
 }
 .badge[data-state="Unavailable"] {
-  color: #963414;
-  background: #ffe0c7;
+  color: var(--unavailable-fg);
+  background: var(--unavailable-bg);
 }
 .src .documents {
   margin-top: 14px;
@@ -370,7 +367,10 @@ dialog details p {
   padding-bottom: 0;
 }
 #lose {
-  background: #8b392a;
+  background: var(--danger-solid);
+}
+#lose:hover:not(:disabled) {
+  background: var(--danger-solid-hover);
 }
 .book-files {
   display: inline-flex;
@@ -410,7 +410,7 @@ dialog form > footer {
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--light) 54%, var(--surface));
+  background: var(--surface-nested);
 }
 .advanced-audio > summary {
   padding: 12px 14px;
@@ -446,17 +446,17 @@ dialog form > footer {
   gap: 14px;
   margin: 0 0 24px;
   padding: 11px 14px;
-  border: 1px solid #b77b2e;
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius);
-  background: #fff3d7;
-  color: #68430c;
+  background: var(--warn-banner-bg);
+  color: var(--warn-banner-fg);
   font-size: 13px;
 }
 .tool-warning button {
   flex: none;
-  border-color: #b77b2e;
-  background: #fff9ec;
-  color: #68430c;
+  border-color: var(--warn-border);
+  background: var(--warn-banner-btn-bg);
+  color: var(--warn-banner-fg);
 }
 .engine-badges {
   display: flex;
@@ -465,8 +465,8 @@ dialog form > footer {
   margin: 8px 0 14px;
 }
 .badge.engine {
-  color: #3c5e4b;
-  background: #e0eee1;
+  color: var(--engine-fg);
+  background: var(--engine-bg);
 }
 .badge.engine:before {
   display: none;
