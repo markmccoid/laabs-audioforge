@@ -51,7 +51,9 @@ fn convert_real_excerpts() {
             companions: Vec::new(),
             cover_path: None,
             chapters: vec!["Opening".into(), "Closing".into()],
+            chapter_plan: None,
             quality: "Adaptive · Balanced".into(),
+            ..Conversion::default()
         };
         convert(request, &AtomicBool::new(false), |_| {}).unwrap();
         let probe = Command::new("ffprobe")

@@ -1,8 +1,7 @@
 use super::*;
 use serde_json::Value;
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::{atomic::Ordering, Mutex};
 
 fn ffmpeg_sample(path: &Path, sample: &str, options: &[&str]) {
     let output = process::command("ffmpeg")
@@ -55,8 +54,10 @@ fn request(files: &[&Path], output: &Path, chapter_names: &[&str]) -> Conversion
         year: String::new(),
         quality: "Adaptive · Balanced".into(),
         chapters: chapter_names.iter().map(|title| (*title).into()).collect(),
+        chapter_plan: None,
         companions: Vec::new(),
         cover_path: None,
+        ..Conversion::default()
     }
 }
 
@@ -118,15 +119,15 @@ fn encodes_heterogeneous_audio_with_decoded_boundaries_and_embedded_chapters() {
         ],
     );
 
-    let updates = RefCell::new(Vec::new());
+    let updates = Mutex::new(Vec::new());
     let result = convert(
         request(&[&first, &second], &output, &[]),
         &AtomicBool::new(false),
-        |percent| updates.borrow_mut().push(percent),
+        |percent| updates.lock().unwrap().push(percent),
     )
     .unwrap();
     assert_eq!(Path::new(&result), output);
-    let progress = updates.into_inner();
+    let progress = updates.into_inner().unwrap();
     assert_eq!(progress.first(), Some(&0));
     assert_eq!(progress.last(), Some(&100));
     assert!(progress.windows(2).all(|window| window[0] < window[1]));
@@ -205,7 +206,7 @@ fn source_with_art(directory: &Path) -> PathBuf {
 fn preserves_embedded_cover_narrator_and_year_in_both_formats() {
     let (directory, first) = one_source();
     let source = source_with_art(directory.path());
-    for (extension, narrator_tag) in [("m4b", "composer"), ("mp3", "narrator")] {
+    for (extension, narrator_tag) in [("m4b", "composer"), ("mp3", "composer")] {
         let output = directory.path().join(format!("Book.{extension}"));
         let mut job = request(&[&first, &source], &output, &[]);
         job.narrator = "Rae Reader".into();
@@ -417,4 +418,199 @@ fn cancellation_removes_staging_and_stops_a_child_process() {
     .unwrap_err();
     assert_eq!(error, process::CANCELED);
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn writes_series_description_fast_mode_and_marker() {
+    let (directory, source) = one_source();
+    let exports = directory.path().join("Exports");
+    fs::create_dir(&exports).unwrap();
+
+    for (ext, series_tag) in [("m4b", "show"), ("mp3", "TIT1")] {
+        let output = exports.join(format!("Series.{ext}"));
+        let mut job = request(&[&source], &output, &[]);
+        job.narrator = "Narrator Name".into();
+        job.series_title = "The Saga".into();
+        job.series_part = "2".into();
+        job.description = "A thrilling second volume.".into();
+        job.fast_mode = true;
+        convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+        let media = inspect(&output);
+        let tags = &media["format"]["tags"];
+        assert_eq!(tags["composer"], "Narrator Name");
+        assert_eq!(tags["comment"], "A thrilling second volume.");
+        assert!(
+            tags[series_tag] == "The Saga" || tags["grouping"] == "The Saga",
+            "expected series tag in {tags}"
+        );
+        assert!(tags["disc"].as_str().is_some_and(|d| d.starts_with('2')));
+    }
+
+    // Single loose file writes <stem>.laab.json beside the source.
+    assert!(directory.path().join("Read me.laab.json").is_file());
+}
+
+#[test]
+fn opt_in_overwrite_replaces_existing_output_but_never_source() {
+    let (directory, source) = one_source();
+    let output = directory.path().join("Existing.m4b");
+    fs::write(&output, b"old output").unwrap();
+
+    // Default overwrite_existing = false refuses to overwrite.
+    let err = convert(request(&[&source], &output, &[]), &AtomicBool::new(false), |_| {})
+        .unwrap_err();
+    assert!(err.contains("already exists"), "{err}");
+
+    // Opt-in overwrite_existing = true atomically replaces non-source output.
+    let mut job = request(&[&source], &output, &[]);
+    job.overwrite_existing = true;
+    convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+    let media = inspect(&output);
+    assert_eq!(media["streams"][0]["codec_name"], "aac");
+
+    // Even with overwrite_existing = true, overwriting a source file is forbidden.
+    let source_m4b = source_with_art(directory.path());
+    let mut self_overwrite = request(&[&source_m4b], &source_m4b, &[]);
+    self_overwrite.overwrite_existing = true;
+    let err = convert(self_overwrite, &AtomicBool::new(false), |_| {}).unwrap_err();
+    assert!(err.contains("source file"), "{err}");
+}
+
+#[test]
+fn turbo_and_streaming_balanced_both_produce_accurate_multi_file_m4b_and_mp3() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("Part 1.wav");
+    let second = directory.path().join("Part 2.wav");
+    ffmpeg_sample(&first, "sine=frequency=440:duration=1.2:sample_rate=22050", &[]);
+    ffmpeg_sample(&second, "sine=frequency=880:duration=1.3:sample_rate=44100", &[]);
+
+    for strategy in [Strategy::Balanced, Strategy::Turbo] {
+        for ext in ["m4b", "mp3"] {
+            let output = directory.path().join(format!("{strategy:?}.{ext}"));
+            let mut job = request(&[&first, &second], &output, &["Opening", "Closing"]);
+            job.strategy = strategy;
+            job.write_marker = false;
+            convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+            let media = inspect(&output);
+            let duration = chapter_time(&media["format"], "duration");
+            assert!(
+                (duration - 2.5).abs() < 0.25,
+                "{strategy:?} {ext} duration={duration}"
+            );
+            let chapters = media["chapters"].as_array().unwrap();
+            assert_eq!(chapters.len(), 2);
+            assert_eq!(chapters[0]["tags"]["title"], "Opening");
+            assert_eq!(chapters[1]["tags"]["title"], "Closing");
+            let boundary = chapter_time(&chapters[1], "start_time");
+            assert!(
+                (boundary - 1.2).abs() < 0.15,
+                "{strategy:?} {ext} chapter 2 start={boundary}"
+            );
+        }
+    }
+    assert_no_workspace(directory.path());
+}
+
+#[test]
+fn pass_through_remuxes_single_and_multi_file_m4b_and_rejects_mismatched_rates() {
+    let directory = tempfile::tempdir().unwrap();
+    let a = directory.path().join("Part A.m4b");
+    let b = directory.path().join("Part B.m4b");
+    let c_mismatch = directory.path().join("Part C.m4b");
+    ffmpeg_sample(
+        &a,
+        "sine=frequency=440:duration=1:sample_rate=44100",
+        &["-c:a", "aac", "-b:a", "64k", "-ac", "1", "-f", "ipod"],
+    );
+    ffmpeg_sample(
+        &b,
+        "sine=frequency=660:duration=1:sample_rate=44100",
+        &["-c:a", "aac", "-b:a", "64k", "-ac", "1", "-f", "ipod"],
+    );
+    ffmpeg_sample(
+        &c_mismatch,
+        "sine=frequency=660:duration=1:sample_rate=22050",
+        &["-c:a", "aac", "-b:a", "64k", "-ac", "1", "-f", "ipod"],
+    );
+
+    let out_single = directory.path().join("SinglePT.m4b");
+    let mut single_job = request(&[&a], &out_single, &[]);
+    single_job.mode = ConversionMode::PassThrough;
+    single_job.title = "PassThrough Single".into();
+    single_job.write_marker = false;
+    convert(single_job, &AtomicBool::new(false), |_| {}).unwrap();
+    let media = inspect(&out_single);
+    assert_eq!(media["format"]["tags"]["title"], "PassThrough Single");
+    assert_eq!(media["streams"][0]["codec_name"], "aac");
+
+    let out_multi = directory.path().join("MultiPT.m4b");
+    let mut multi_job = request(&[&a, &b], &out_multi, &["Chapter A", "Chapter B"]);
+    multi_job.mode = ConversionMode::PassThrough;
+    multi_job.write_marker = false;
+    convert(multi_job, &AtomicBool::new(false), |_| {}).unwrap();
+    let multi = inspect(&out_multi);
+    assert_eq!(multi["chapters"].as_array().unwrap().len(), 2);
+    assert_eq!(multi["chapters"][0]["tags"]["title"], "Chapter A");
+    assert_eq!(multi["chapters"][1]["tags"]["title"], "Chapter B");
+
+    let out_bad = directory.path().join("BadPT.m4b");
+    let mut bad_job = request(&[&a, &c_mismatch], &out_bad, &[]);
+    bad_job.mode = ConversionMode::PassThrough;
+    let err = convert(bad_job, &AtomicBool::new(false), |_| {}).unwrap_err();
+    assert!(err.contains("sample rates"), "{err}");
+    assert_no_workspace(directory.path());
+}
+
+#[test]
+fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
+    let directory = tempfile::tempdir().unwrap();
+    let m4b = source_with_art(directory.path());
+    tags::set_mp4_keyword_for_test(&m4b, "unwanted-tag").unwrap();
+    let new_cover = directory.path().join("NewCover.png");
+    picture(&new_cover, "48x48");
+
+    let mut m4b_job = request(&[&m4b], &m4b, &[]);
+    m4b_job.mode = ConversionMode::UpdateInPlace;
+    m4b_job.title = "Updated M4B Title".into();
+    m4b_job.author = "Updated Author".into();
+    m4b_job.narrator = "Voice Actor".into();
+    m4b_job.series_title = "Chronicles".into();
+    m4b_job.series_part = "3".into();
+    m4b_job.description = "Updated blurb".into();
+    m4b_job.clear_keyword_tags = true;
+    m4b_job.cover_path = Some(new_cover.to_string_lossy().into_owned());
+    convert(m4b_job, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let media = inspect(&m4b);
+    let tags_json = &media["format"]["tags"];
+    assert_eq!(tags_json["title"], "Updated M4B Title");
+    assert_eq!(tags_json["artist"], "Updated Author");
+    assert_eq!(tags_json["composer"], "Voice Actor");
+    assert_eq!(tags_json["show"], "Chronicles");
+    assert_eq!(tags_json["comment"], "Updated blurb");
+    assert!(tags_json["keywords"].is_null());
+    assert!(directory.path().join("With cover.laab.json").is_file());
+
+    // Also test single-file MP3 update-in-place via lofty.
+    let mp3 = directory.path().join("Voice.mp3");
+    ffmpeg_sample(
+        &mp3,
+        "sine=duration=1:sample_rate=44100",
+        &["-c:a", "libmp3lame", "-b:a", "64k"],
+    );
+    let mut mp3_job = request(&[&mp3], &mp3, &[]);
+    mp3_job.mode = ConversionMode::UpdateInPlace;
+    mp3_job.title = "Updated MP3".into();
+    mp3_job.narrator = "MP3 Reader".into();
+    mp3_job.series_title = "MP3 Series".into();
+    mp3_job.cover_path = Some(new_cover.to_string_lossy().into_owned());
+    convert(mp3_job, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let mp3_media = inspect(&mp3);
+    assert_eq!(mp3_media["format"]["tags"]["title"], "Updated MP3");
+    assert_eq!(mp3_media["format"]["tags"]["composer"], "MP3 Reader");
+    assert!(directory.path().join("Voice.laab.json").is_file());
+    assert_no_workspace(directory.path());
 }

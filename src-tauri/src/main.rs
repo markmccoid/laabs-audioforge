@@ -81,6 +81,56 @@ async fn convert(app: AppHandle, request: engine::Conversion) -> Result<String, 
 }
 
 #[tauri::command]
+async fn clear_conversion_marker(
+    files: Vec<String>,
+    folder: Option<String>,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        engine::markers::clear_conversion_marker(&files, folder.as_deref().map(std::path::Path::new))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn enqueue_jobs(
+    app: AppHandle,
+    scheduler: tauri::State<'_, engine::scheduler::Scheduler>,
+    jobs: Vec<engine::scheduler::QueuedJob>,
+) -> Result<(), String> {
+    scheduler.enqueue(app, jobs)
+}
+
+#[tauri::command]
+fn cancel_job(
+    app: AppHandle,
+    scheduler: tauri::State<'_, engine::scheduler::Scheduler>,
+    job_id: String,
+) -> Result<bool, String> {
+    scheduler.cancel(app, &job_id)
+}
+
+#[tauri::command]
+fn configure_engine(
+    scheduler: tauri::State<'_, engine::scheduler::Scheduler>,
+    max_concurrent_convert: Option<usize>,
+    worker_limit: Option<engine::turbo::WorkerLimit>,
+    ffmpeg_dir: Option<String>,
+) -> Result<(), String> {
+    if let Some(dir) = ffmpeg_dir {
+        engine::process::set_custom_bin_dir(Some(dir));
+    }
+    scheduler.configure(max_concurrent_convert, worker_limit)
+}
+
+#[tauri::command]
+async fn check_media_tools() -> Result<engine::process::MediaToolsStatus, String> {
+    tauri::async_runtime::spawn_blocking(engine::process::check_media_tools)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn cancel_conversion(job: tauri::State<'_, ActiveJob>) -> Result<(), String> {
     if let Some(cancel) = job.0.lock().map_err(|e| e.to_string())?.as_ref() {
         cancel.store(true, Ordering::SeqCst);
@@ -91,15 +141,19 @@ fn cancel_conversion(job: tauri::State<'_, ActiveJob>) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .manage(ActiveJob::default())
+        .manage(engine::scheduler::Scheduler::default())
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window
+                let single_active = window
                     .state::<ActiveJob>()
                     .0
                     .lock()
-                    .is_ok_and(|active| active.is_some())
-                {
+                    .is_ok_and(|active| active.is_some());
+                let scheduler_active = window
+                    .state::<engine::scheduler::Scheduler>()
+                    .has_active_jobs();
+                if single_active || scheduler_active {
                     api.prevent_close();
                     let _ = window.emit("conversion-active", ());
                 }
@@ -116,6 +170,11 @@ fn main() {
             existing_outputs,
             convert,
             cancel_conversion,
+            enqueue_jobs,
+            cancel_job,
+            configure_engine,
+            check_media_tools,
+            clear_conversion_marker,
             library::scan_library,
             library::save_project,
             library::list_projects,

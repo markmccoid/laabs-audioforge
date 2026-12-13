@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="design.css" />
     <link rel="icon" href="librarian.png" />
     <link rel="stylesheet" href="room.css" />
+    <link rel="stylesheet" href="naming.css" />
+    <script defer src="naming.js"></script>
     <script defer src="app.js"></script>
     <script defer src="details.js"></script>
     <link rel="stylesheet" href="folders.css" />
@@ -20,6 +22,19 @@
     <div id="app"></div>
     <dialog id="panel"></dialog>
     <dialog id="covers" aria-labelledby="covers-title"></dialog>
+    <dialog id="namingHelp" aria-labelledby="naming-help-title">
+      <h2 id="naming-help-title">Available naming tokens</h2>
+      <p>Tokens are case-insensitive. The file extension is added automatically.</p>
+      <ul>
+        <li><code>{author}</code> — author</li>
+        <li><code>{title}</code> — book title</li>
+        <li><code>{series}</code> and <code>{seriespart}</code> — series metadata</li>
+        <li><code>{narrator}</code>, <code>{year}</code>, and <code>{genre}</code> — book metadata</li>
+        <li><code>{ext}</code> — output extension, such as m4b</li>
+      </ul>
+      <p>Use slashes to create folders, for example <code>{author}/{author}-{title}</code>. Names are cleaned for Windows and always remain inside the selected output folder.</p>
+      <form method="dialog"><footer><button>Close</button></footer></form>
+    </dialog>
     <dialog id="discard" aria-labelledby="discard-title">
       <h2 id="discard-title">Discard changes?</h2>
       <p>Canceling will lose your unsaved changes.</p>

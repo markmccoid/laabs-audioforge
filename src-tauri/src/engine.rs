@@ -1,19 +1,49 @@
-mod chapters;
+pub(crate) mod audio;
+pub(crate) mod balanced;
+pub(crate) mod chapters;
 mod companions;
+pub(crate) mod markers;
+pub(crate) mod passthrough;
+pub(crate) mod probe;
 pub(crate) mod process;
+pub(crate) mod scheduler;
+pub(crate) mod tags;
+pub(crate) mod turbo;
 
 #[cfg(test)]
 mod tests;
 
-use serde::Deserialize;
-use std::cell::Cell;
+use probe::Probe;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom};
+use std::io;
 use std::path::{self, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 
-#[derive(Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConversionMode {
+    #[default]
+    Convert,
+    PassThrough,
+    UpdateInPlace,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Strategy {
+    #[default]
+    Auto,
+    Turbo,
+    Balanced,
+}
+
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversion {
     pub files: Vec<String>,
@@ -25,115 +55,82 @@ pub struct Conversion {
     pub narrator: String,
     #[serde(default)]
     pub year: String,
+    #[serde(default)]
+    pub series_title: String,
+    #[serde(default)]
+    pub series_part: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub clear_keyword_tags: bool,
+    #[serde(default)]
     pub quality: String,
     #[serde(default)]
+    pub audio_profile: Option<audio::AudioProfile>,
+    #[serde(default)]
+    pub fast_mode: bool,
+    #[serde(default)]
+    pub mode: ConversionMode,
+    #[serde(default)]
+    pub strategy: Strategy,
+    #[serde(default)]
+    pub worker_limit: turbo::WorkerLimit,
+    #[serde(default)]
     pub chapters: Vec<String>,
+    #[serde(default)]
+    pub chapter_plan: Option<Vec<chapters::Group>>,
     #[serde(default)]
     pub companions: Vec<String>,
     #[serde(default)]
     pub cover_path: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ProbeResult {
     #[serde(default)]
-    streams: Vec<MediaStream>,
+    pub overwrite_existing: bool,
     #[serde(default)]
-    chapters: Vec<chapters::EmbeddedChapter>,
-    #[serde(default)]
-    format: MediaFormat,
+    pub source_folder: Option<String>,
+    #[serde(default = "default_true")]
+    pub write_marker: bool,
 }
 
-#[derive(Deserialize)]
-struct MediaStream {
-    index: u32,
-    codec_type: Option<String>,
-    codec_name: Option<String>,
-    channels: Option<u32>,
-    duration: Option<String>,
-    #[serde(default)]
-    disposition: Disposition,
-}
-
-#[derive(Default, Deserialize)]
-struct Disposition {
-    #[serde(default)]
-    attached_pic: u32,
-}
-
-#[derive(Default, Deserialize)]
-struct MediaFormat {
-    duration: Option<String>,
-}
-
-struct Probe {
-    audio: MediaStream,
-    cover: Option<MediaStream>,
-    chapters: Vec<chapters::EmbeddedChapter>,
-    format: MediaFormat,
-}
-
-impl Probe {
-    fn estimated_seconds(&self) -> f64 {
-        [
-            self.audio.duration.as_deref(),
-            self.format.duration.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|value| value.parse::<f64>().ok())
-        .find(|value| value.is_finite() && *value > 0.0)
-        .unwrap_or(1.0)
+impl Default for Conversion {
+    fn default() -> Self {
+        Self {
+            files: Vec::new(),
+            output: String::new(),
+            title: String::new(),
+            author: String::new(),
+            genre: String::new(),
+            narrator: String::new(),
+            year: String::new(),
+            series_title: String::new(),
+            series_part: String::new(),
+            description: String::new(),
+            clear_keyword_tags: false,
+            quality: "Adaptive · Balanced".into(),
+            audio_profile: None,
+            fast_mode: false,
+            mode: ConversionMode::Convert,
+            strategy: Strategy::Auto,
+            worker_limit: turbo::WorkerLimit::Auto,
+            chapters: Vec::new(),
+            chapter_plan: None,
+            companions: Vec::new(),
+            cover_path: None,
+            overwrite_existing: false,
+            source_folder: None,
+            write_marker: true,
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-struct AudioSettings {
-    channels: u32,
-    bitrate: u32,
-    sample_rate: u32,
-}
-
-impl AudioSettings {
-    fn select(quality: &str, sources: &[Probe]) -> Result<Self, String> {
-        let stereo = sources
-            .iter()
-            .any(|source| source.audio.channels != Some(1));
-        let (channels, bitrate, sample_rate) = match (quality, stereo) {
-            ("Adaptive · Balanced", false) | ("Mono · 64 kbps", _) => (1, 64, 22_050),
-            ("Adaptive · Balanced", true) | ("Stereo · 96 kbps", _) => (2, 96, 44_100),
-            ("Adaptive · High", false) => (1, 96, 32_000),
-            ("Adaptive · High", true) => (2, 128, 44_100),
-            ("Adaptive · Smaller", false) => (1, 48, 22_050),
-            ("Adaptive · Smaller", true) => (2, 64, 32_000),
-            _ => return Err(format!("Unknown quality setting: {quality}")),
-        };
-        Ok(Self {
-            channels,
-            bitrate,
-            sample_rate,
-        })
-    }
-
-    fn bytes_per_frame(self) -> u64 {
-        u64::from(self.channels) * 2
-    }
-
-    fn estimated_bytes(self, seconds: f64) -> u64 {
-        let pcm_bytes_per_second = self.bytes_per_frame() * u64::from(self.sample_rate);
-        let output_bytes_per_second = u64::from(self.bitrate) * 1_000 / 8;
-        (seconds * (pcm_bytes_per_second + output_bytes_per_second) as f64).ceil() as u64
-    }
-}
-
-#[derive(Clone, Copy)]
-enum OutputFormat {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutputFormat {
     M4b,
+    M4a,
     Mp3,
 }
 
 impl OutputFormat {
-    fn from_path(path: &Path) -> Result<Self, String> {
+    pub(crate) fn from_path(path: &Path, mode: ConversionMode) -> Result<Self, String> {
         match path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -141,16 +138,28 @@ impl OutputFormat {
             .as_deref()
         {
             Some("m4b") => Ok(Self::M4b),
+            Some("m4a") if mode != ConversionMode::Convert => Ok(Self::M4a),
             Some("mp3") => Ok(Self::Mp3),
+            _ if mode != ConversionMode::Convert => {
+                Err("Choose an output file ending in .m4b, .m4a, or .mp3.".into())
+            }
             _ => Err("Choose an output file ending in .m4b or .mp3.".into()),
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::M4b => "m4b",
+            Self::M4a => "m4a",
+            Self::Mp3 => "mp3",
         }
     }
 }
 
-struct Cover {
+pub(crate) struct Cover {
     path: PathBuf,
-    embedded_index: Option<u32>,
-    copy_codec: bool,
+    pub(crate) embedded_index: Option<u32>,
+    pub(crate) copy_codec: bool,
 }
 
 impl Cover {
@@ -223,7 +232,7 @@ impl Cover {
         Ok(cover)
     }
 
-    fn add_input(&self, command: &mut std::process::Command) {
+    pub(crate) fn add_input(&self, command: &mut std::process::Command) {
         command.args(["-protocol_whitelist", "file,pipe"]);
         if self.embedded_index.is_none() {
             command.args(["-f", "image2", "-pattern_type", "none"]);
@@ -231,7 +240,7 @@ impl Cover {
         command.arg("-i").arg(&self.path);
     }
 
-    fn map(&self, command: &mut std::process::Command) {
+    pub(crate) fn map(&self, command: &mut std::process::Command) {
         let stream = self
             .embedded_index
             .map_or_else(|| "2:v:0".to_owned(), |index| format!("2:{index}"));
@@ -256,19 +265,57 @@ impl Cover {
 pub fn convert(
     request: Conversion,
     cancel: &AtomicBool,
-    progress: impl Fn(u32),
+    progress: impl Fn(u32) + Sync,
 ) -> Result<String, String> {
     process::check_canceled(cancel)?;
     if request.files.is_empty() {
         return Err("Add at least one audio file to convert.".into());
     }
-    if !request.chapters.is_empty() && request.chapters.len() != request.files.len() {
-        return Err("Enter one chapter name for each audio file.".into());
+
+    // Native Rust Update-in-Place fast path: modifies a single source file atomically.
+    if request.mode == ConversionMode::UpdateInPlace {
+        if request.files.len() != 1 {
+            return Err("Update in place requires exactly one input file.".into());
+        }
+        let source = absolute_path(&request.files[0])?;
+        if !source.is_file() {
+            return Err(format!(
+                "The audio file '{}' cannot be opened.",
+                source.display()
+            ));
+        }
+        let format = OutputFormat::from_path(&source, ConversionMode::UpdateInPlace)?;
+        let parent = source.parent().ok_or("Could not find source folder.")?;
+        progress(0);
+        let workspace = tempfile::Builder::new()
+            .prefix(".audioforge-")
+            .tempdir_in(parent)
+            .map_err(|error| {
+                format!("Could not create temporary files in the source folder: {error}")
+            })?;
+        progress(35);
+        tags::update_in_place(&request, &source, workspace.path(), cancel)?;
+        if request.write_marker {
+            let source_folder = request.source_folder.as_deref().map(Path::new);
+            let _ = markers::write_conversion_marker(
+                &[source.clone()],
+                source_folder,
+                &source,
+                &request.title,
+                &request.author,
+                format.as_str(),
+            );
+        }
+        progress(100);
+        return Ok(source.to_string_lossy().into_owned());
     }
+
     let output = absolute_path(&request.output)?;
-    let format = OutputFormat::from_path(&output)?;
+    let format = OutputFormat::from_path(&output, request.mode)?;
     let parent = output.parent().ok_or("Choose an output folder.")?;
-    ensure_unused_output(&output)?;
+    if !request.overwrite_existing {
+        ensure_unused_output(&output)?;
+    }
     let staging_parent = existing_parent(parent)?;
     let companion_files = companions::plan(&request.companions, parent)?;
     let selected_cover = request
@@ -277,18 +324,28 @@ pub fn convert(
         .map(selected_cover_path)
         .transpose()?;
 
-    let last_progress = Cell::new(0);
-    let update_progress = |percent| {
-        if percent > last_progress.get() {
-            last_progress.set(percent);
-            progress(percent);
+    let last_progress = std::sync::atomic::AtomicU32::new(0);
+    let update_progress = |percent: u32| {
+        let mut current = last_progress.load(std::sync::atomic::Ordering::Relaxed);
+        while percent > current {
+            match last_progress.compare_exchange_weak(
+                current,
+                percent,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    progress(percent);
+                    break;
+                }
+                Err(actual) => current = actual,
+            }
         }
     };
     progress(0);
 
     let mut inputs = Vec::with_capacity(request.files.len());
-    let mut sources = Vec::with_capacity(request.files.len());
-    for (index, file) in request.files.iter().enumerate() {
+    for file in &request.files {
         let input = absolute_path(file)?;
         if !input.is_file() {
             return Err(format!(
@@ -296,19 +353,57 @@ pub fn convert(
                 input.display()
             ));
         }
-        sources.push(probe(&input, cancel).map_err(|error| source_error(&input, error))?);
+        if same_path(&input, &output) {
+            return Err(
+                "The output file cannot overwrite a selected source file. Choose another output path."
+                    .into(),
+            );
+        }
         inputs.push(input);
-        update_progress(((index + 1) as f64 * 10.0 / request.files.len() as f64) as u32);
     }
-    let settings = AudioSettings::select(&request.quality, &sources)?;
+
+    let sources = probe::probe_all(&inputs, cancel, |done, total| {
+        update_progress((done as f64 * 10.0 / total as f64) as u32);
+    })?;
+    let plan = chapters::prepare(&request, &inputs, &sources)?;
+
+    let effective_profile = match &request.audio_profile {
+        Some(explicit) => explicit.clone(),
+        None => audio::profile_from_legacy_quality(&request.quality, request.fast_mode)?,
+    };
+    let keep_source = request.mode == ConversionMode::Convert
+        && audio::should_keep_source_audio(&effective_profile, format, &inputs, &sources);
+    let use_passthrough = request.mode == ConversionMode::PassThrough || keep_source;
+
+    if use_passthrough {
+        passthrough::validate(&inputs, &sources, format)?;
+    }
+
+    let settings = audio::resolve(
+        Some(&effective_profile),
+        &request.quality,
+        request.fast_mode,
+        &inputs,
+        &sources,
+    )?;
     let total_seconds = sources.iter().map(Probe::estimated_seconds).sum::<f64>();
     let cover_bytes = selected_cover
         .as_ref()
         .map_or(0, |(_, bytes)| bytes.saturating_mul(2));
-    let bytes = settings
-        .estimated_bytes(total_seconds)
-        .saturating_add(companions::bytes(&companion_files))
-        .saturating_add(cover_bytes);
+    let bytes = if use_passthrough {
+        sources
+            .iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.file_size))
+            .saturating_mul(2)
+            .saturating_add(companions::bytes(&companion_files))
+            .saturating_add(cover_bytes)
+    } else {
+        settings
+            .estimated_output_bytes(total_seconds)
+            .saturating_mul(2)
+            .saturating_add(companions::bytes(&companion_files))
+            .saturating_add(cover_bytes)
+    };
     check_space(staging_parent, bytes)?;
     process::check_canceled(cancel)?;
     let workspace = tempfile::Builder::new()
@@ -322,84 +417,111 @@ pub fn convert(
         None => Cover::find(&inputs, &sources, &request.files),
     };
 
-    // A single lossless PCM stream avoids codec padding between inputs. Counting
-    // the decoded frames gives chapter boundaries on the exact output timeline.
-    // Stereo at 44.1 kHz uses about 635 MB of workspace per hour of audio.
-    let pcm_path = workspace.path().join("audio.pcm");
-    let pcm = File::create(&pcm_path).map_err(workspace_error)?;
-    let mut chapters = Vec::new();
-    let mut frames = 0;
-    let mut seconds_done = 0.0;
-    for (index, (input, source)) in inputs.iter().zip(&sources).enumerate() {
-        let starting_frames = frames;
-        let estimate = source.estimated_seconds();
-        decode(input, &pcm, settings, cancel, || {
-            if let Ok(metadata) = pcm.metadata() {
-                let current_frames = metadata.len() / settings.bytes_per_frame();
-                let seconds = current_frames.saturating_sub(starting_frames) as f64
-                    / f64::from(settings.sample_rate);
-                update_progress(
-                    10 + ((seconds_done + seconds.min(estimate)) * 35.0 / total_seconds) as u32,
-                );
-            }
-        })
-        .map_err(|error| source_error(input, error))?;
-        frames = pcm.metadata().map_err(workspace_error)?.len() / settings.bytes_per_frame();
-        if frames <= starting_frames {
-            return Err(format!(
-                "No audio could be decoded from '{}'.",
-                input.display()
-            ));
-        }
-        let filename_title = input.file_stem().unwrap_or_default().to_string_lossy();
-        let title = request
-            .chapters
-            .get(index)
-            .map(String::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(&filename_title);
-        let embedded = if request.chapters.is_empty() {
-            &source.chapters[..]
-        } else {
-            &[]
-        };
-        chapters::append(
-            &mut chapters,
-            embedded,
-            title,
-            starting_frames,
-            frames,
-            settings.sample_rate,
-        );
-        seconds_done += estimate;
-        update_progress(10 + (seconds_done * 35.0 / total_seconds) as u32);
-    }
-    drop(pcm);
-    update_progress(45);
-    process::check_canceled(cancel)?;
-
-    let metadata_path = workspace.path().join("chapters.ffmeta");
-    fs::write(
-        &metadata_path,
-        chapters::metadata(&chapters, settings.sample_rate),
-    )
-    .map_err(workspace_error)?;
     let staged = tempfile::NamedTempFile::new_in(workspace.path()).map_err(workspace_error)?;
-    let total_microseconds = frames as f64 * 1_000_000.0 / f64::from(settings.sample_rate);
-    let mut encoder = encoder(
-        &request,
-        format,
-        settings,
-        &pcm_path,
-        &metadata_path,
-        cover.as_ref(),
-    );
-    encoder.arg(staged.path()).stdout(Stdio::piped());
-    process::run(&mut encoder, cancel, |elapsed| {
-        update_progress(45 + (elapsed as f64 * 54.0 / total_microseconds).min(54.0) as u32);
-    })?;
+    if use_passthrough {
+        passthrough::run(
+            &request,
+            &inputs,
+            &sources,
+            plan,
+            format,
+            cover.as_ref(),
+            workspace.path(),
+            staged.path(),
+            cancel,
+            &update_progress,
+        )?;
+    } else {
+        // Single-book `Auto` chooses Turbo when there is meaningful parallel work (5+ minutes across
+        // multiple files or a >1h file); short books use Streaming Balanced for sample-exact boundaries.
+        let use_turbo = match request.strategy {
+            Strategy::Turbo => true,
+            Strategy::Balanced => false,
+            Strategy::Auto => {
+                total_seconds >= 300.0
+                    && (inputs.len() > 1
+                        || sources
+                            .iter()
+                            .any(|s| s.estimated_seconds() > turbo::LARGE_FILE_THRESHOLD_SECS))
+            }
+        };
+
+        let (encoded_audio_path, chapter_list, timebase_hz, total_microseconds) = if use_turbo {
+            match turbo::plan_tasks(&inputs, &sources, format, workspace.path()) {
+                turbo::TurboPlan::Tasks(tasks) => {
+                    let encoded = turbo::encode_parallel(
+                        &tasks,
+                        inputs.len(),
+                        format,
+                        settings,
+                        request.worker_limit,
+                        workspace.path(),
+                        cancel,
+                        &update_progress,
+                    )?;
+                    let list = chapters::timeline(plan, &encoded.boundaries_ms, 1_000)?;
+                    let total_us = (encoded.total_ms.max(1) as f64) * 1_000.0;
+                    (encoded.audio_path, list, 1_000u32, total_us)
+                }
+                turbo::TurboPlan::FallbackToBalanced => {
+                    let encoded = balanced::encode_streaming(
+                        &inputs,
+                        format,
+                        settings,
+                        workspace.path(),
+                        total_seconds,
+                        cancel,
+                        &update_progress,
+                    )?;
+                    let list = chapters::timeline(plan, &encoded.boundaries, settings.sample_rate)?;
+                    let total_us =
+                        encoded.total_frames as f64 * 1_000_000.0 / f64::from(settings.sample_rate);
+                    (encoded.audio_path, list, settings.sample_rate, total_us)
+                }
+            }
+        } else {
+            let encoded = balanced::encode_streaming(
+                &inputs,
+                format,
+                settings,
+                workspace.path(),
+                total_seconds,
+                cancel,
+                &update_progress,
+            )?;
+            let list = chapters::timeline(plan, &encoded.boundaries, settings.sample_rate)?;
+            let total_us =
+                encoded.total_frames as f64 * 1_000_000.0 / f64::from(settings.sample_rate);
+            (encoded.audio_path, list, settings.sample_rate, total_us)
+        };
+
+        update_progress(45);
+        process::check_canceled(cancel)?;
+
+        let metadata_path = workspace.path().join("chapters.ffmeta");
+        fs::write(
+            &metadata_path,
+            chapters::metadata(&chapter_list, timebase_hz),
+        )
+        .map_err(workspace_error)?;
+        let mut finalizer = finalize_stream_copy(
+            &request,
+            format,
+            &encoded_audio_path,
+            &metadata_path,
+            cover.as_ref(),
+        );
+        finalizer.arg(staged.path()).stdout(Stdio::piped());
+        process::run(&mut finalizer, cancel, |elapsed| {
+            update_progress(45 + (elapsed as f64 * 54.0 / total_microseconds).min(54.0) as u32);
+        })?;
+    }
+
     if fs::metadata(staged.path()).map_err(workspace_error)?.len() == 0 {
         return Err("FFmpeg produced an empty audio file.".into());
+    }
+    if request.clear_keyword_tags && matches!(format, OutputFormat::M4b | OutputFormat::M4a) {
+        tags::clear_mp4_keyword_tags(staged.path())?;
     }
     let staged_companions = companions::stage(companion_files, workspace.path(), cancel)?;
     process::check_canceled(cancel)?;
@@ -411,21 +533,50 @@ pub fn convert(
     })?;
     process::check_canceled(cancel)?;
 
+    let overwrite_existing = request.overwrite_existing;
     companions::publish(staged_companions, cancel, || {
-        staged.persist_noclobber(&output).map_err(|failure| {
-            if failure.error.kind() == io::ErrorKind::AlreadyExists {
-                occupied_output(&output)
-            } else {
-                format!("Could not save '{}': {}", output.display(), failure.error)
-            }
-        })?;
+        if overwrite_existing {
+            staged
+                .persist(&output)
+                .map_err(|failure| format!("Could not save '{}': {}", output.display(), failure.error))?;
+        } else {
+            staged.persist_noclobber(&output).map_err(|failure| {
+                if failure.error.kind() == io::ErrorKind::AlreadyExists {
+                    occupied_output(&output)
+                } else {
+                    format!("Could not save '{}': {}", output.display(), failure.error)
+                }
+            })?;
+        }
         Ok(())
     })?;
+
+    if request.write_marker {
+        let source_folder = request.source_folder.as_deref().map(Path::new);
+        let _ = markers::write_conversion_marker(
+            &inputs,
+            source_folder,
+            &output,
+            &request.title,
+            &request.author,
+            format.as_str(),
+        );
+    }
+
     update_progress(100);
     Ok(output.to_string_lossy().into_owned())
 }
 
-fn absolute_path(filename: &str) -> Result<PathBuf, String> {
+fn same_path(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+pub(crate) fn absolute_path(filename: &str) -> Result<PathBuf, String> {
     path::absolute(filename).map_err(|error| format!("Invalid file path '{filename}': {error}"))
 }
 
@@ -508,11 +659,11 @@ fn occupied_output(output: &Path) -> String {
     )
 }
 
-fn workspace_error(error: io::Error) -> String {
+pub(crate) fn workspace_error(error: io::Error) -> String {
     format!("Could not use a temporary conversion file: {error}")
 }
 
-fn source_error(input: &Path, error: String) -> String {
+pub(crate) fn source_error(input: &Path, error: String) -> String {
     if error == process::CANCELED {
         error
     } else {
@@ -520,70 +671,40 @@ fn source_error(input: &Path, error: String) -> String {
     }
 }
 
-fn probe(input: &Path, cancel: &AtomicBool) -> Result<Probe, String> {
-    let mut data = tempfile::tempfile().map_err(workspace_error)?;
-    let mut command = process::command("ffprobe");
-    command
-        .args([
-            "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-show_entries", "stream=index,codec_type,codec_name,channels,duration:stream_disposition=attached_pic:format=duration:chapter=start_time,end_time:chapter_tags=title",
-            "-of", "json", "-i",
-        ])
-        .arg(input)
-        .stdout(Stdio::from(data.try_clone().map_err(workspace_error)?));
-    process::run(&mut command, cancel, |_| {})?;
-    data.seek(SeekFrom::Start(0)).map_err(workspace_error)?;
-    let mut result: ProbeResult = serde_json::from_reader(data)
-        .map_err(|error| format!("Could not read audio stream information: {error}"))?;
-    let audio_index = result
-        .streams
-        .iter()
-        .position(|stream| stream.codec_type.as_deref() == Some("audio"))
-        .ok_or("This file does not contain an audio stream.")?;
-    Ok(Probe {
-        audio: result.streams.remove(audio_index),
-        cover: result.streams.into_iter().find(|stream| {
-            stream.codec_type.as_deref() == Some("video") && stream.disposition.attached_pic == 1
-        }),
-        chapters: result.chapters,
-        format: result.format,
-    })
-}
-
-fn decode(
-    input: &Path,
-    pcm: &File,
-    settings: AudioSettings,
-    cancel: &AtomicBool,
-    mut tick: impl FnMut(),
-) -> Result<(), String> {
-    let mut command = process::command("ffmpeg");
-    command
-        .args([
-            "-hide_banner",
-            "-v",
-            "error",
-            "-nostdin",
-            "-xerror",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ])
-        .arg(input)
-        .args(["-map", "0:a:0", "-c:a", "pcm_s16le", "-ar"])
-        .arg(settings.sample_rate.to_string())
-        .arg("-ac")
-        .arg(settings.channels.to_string())
-        .args(["-f", "s16le", "pipe:1"])
-        .stdout(Stdio::from(pcm.try_clone().map_err(workspace_error)?));
-    process::run(&mut command, cancel, |_| tick())
-}
-
-fn encoder(
+pub(crate) fn apply_metadata_args(
+    command: &mut std::process::Command,
     request: &Conversion,
     format: OutputFormat,
-    settings: AudioSettings,
-    pcm_path: &Path,
+) {
+    let series_key = match format {
+        OutputFormat::M4b | OutputFormat::M4a => "show",
+        OutputFormat::Mp3 => "grouping",
+    };
+    for (key, value) in [
+        ("title", &request.title),
+        ("artist", &request.author),
+        ("album", &request.title),
+        ("album_artist", &request.author),
+        ("genre", &request.genre),
+        ("composer", &request.narrator),
+        (series_key, &request.series_title),
+        ("disc", &request.series_part),
+        ("comment", &request.description),
+        ("date", &request.year),
+    ] {
+        if !value.is_empty() {
+            command.arg("-metadata").arg(format!("{key}={value}"));
+        }
+    }
+    if request.clear_keyword_tags {
+        command.args(["-metadata", "keywords="]);
+    }
+}
+
+pub(crate) fn finalize_stream_copy(
+    request: &Conversion,
+    format: OutputFormat,
+    audio_path: &Path,
     metadata_path: &Path,
     cover: Option<&Cover>,
 ) -> std::process::Command {
@@ -598,13 +719,11 @@ fn encoder(
             "-xerror",
             "-progress",
             "pipe:1",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
         ])
-        .args(["-f", "s16le", "-ar"])
-        .arg(settings.sample_rate.to_string())
-        .arg("-ac")
-        .arg(settings.channels.to_string())
-        .arg("-i")
-        .arg(pcm_path)
+        .arg(audio_path)
         .args(["-f", "ffmetadata", "-i"])
         .arg(metadata_path);
     if let Some(cover) = cover {
@@ -617,42 +736,38 @@ fn encoder(
         "1:g",
         "-map_chapters",
         "1",
+        "-c:a",
+        "copy",
     ]);
     if let Some(cover) = cover {
         cover.map(&mut command);
     }
-    let narrator_key = match format {
-        OutputFormat::M4b => "composer",
-        OutputFormat::Mp3 => "narrator",
-    };
-    for (key, value) in [
-        ("title", &request.title),
-        ("artist", &request.author),
-        ("album", &request.title),
-        ("album_artist", &request.author),
-        ("genre", &request.genre),
-        (narrator_key, &request.narrator),
-        ("date", &request.year),
-    ] {
-        if !value.is_empty() {
-            command.arg("-metadata").arg(format!("{key}={value}"));
+    apply_metadata_args(&mut command, request, format);
+    match format {
+        OutputFormat::M4b | OutputFormat::M4a => {
+            if audio_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("aac"))
+            {
+                command.args(["-bsf:a", "aac_adtstoasc"]);
+            }
+            if format == OutputFormat::M4b {
+                command.args([
+                    "-metadata",
+                    "media_type=2",
+                    "-movflags",
+                    "+faststart",
+                    "-f",
+                    "ipod",
+                ]);
+            } else {
+                command.args(["-movflags", "+faststart", "-f", "mp4"]);
+            }
+        }
+        OutputFormat::Mp3 => {
+            command.args(["-id3v2_version", "3", "-f", "mp3"]);
         }
     }
-    command.arg("-b:a").arg(format!("{}k", settings.bitrate));
-    match format {
-        OutputFormat::M4b => command.args([
-            "-c:a",
-            "aac",
-            "-metadata",
-            "media_type=2",
-            "-movflags",
-            "+faststart",
-            "-f",
-            "ipod",
-        ]),
-        OutputFormat::Mp3 => {
-            command.args(["-c:a", "libmp3lame", "-id3v2_version", "3", "-f", "mp3"])
-        }
-    };
     command
 }

@@ -403,3 +403,94 @@ dialog form > footer {
   border-top: 1px solid var(--border);
   padding: 16px 0;
 }
+
+/* Engine controls are intentionally quiet until a reader needs them. */
+.advanced-audio {
+  max-height: 560px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--light) 54%, var(--surface));
+}
+.advanced-audio > summary {
+  padding: 12px 14px;
+  color: var(--color);
+  list-style-position: inside;
+}
+.advanced-audio[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+.advanced-audio > .setting-field,
+.advanced-audio > .check {
+  margin: 0 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+.advanced-audio > :last-child {
+  border-bottom: 0;
+}
+.setting-field[hidden] {
+  display: none;
+}
+.advanced-audio .check {
+  align-items: start;
+  line-height: 1.35;
+}
+.advanced-audio .check input {
+  margin-top: 1px;
+}
+.tool-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 0 0 24px;
+  padding: 11px 14px;
+  border: 1px solid #b77b2e;
+  border-radius: var(--radius);
+  background: #fff3d7;
+  color: #68430c;
+  font-size: 13px;
+}
+.tool-warning button {
+  flex: none;
+  border-color: #b77b2e;
+  background: #fff9ec;
+  color: #68430c;
+}
+.engine-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 14px;
+}
+.badge.engine {
+  color: #3c5e4b;
+  background: #e0eee1;
+}
+.badge.engine:before {
+  display: none;
+}
+.mode-note {
+  margin: 10px 0 22px;
+  line-height: 1.5;
+}
+.book-metadata {
+  margin: 8px 0;
+  color: var(--sub);
+}
+.book-metadata small {
+  display: block;
+  margin-bottom: 2px;
+}
+.book-description {
+  max-width: 68ch;
+  margin: 8px 0;
+  white-space: pre-wrap;
+}
+@media (max-width: 520px) {
+  .tool-warning {
+    align-items: start;
+    flex-direction: column;
+  }
+}

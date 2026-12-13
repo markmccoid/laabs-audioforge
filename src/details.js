@@ -105,14 +105,27 @@ async function inspectSource(book) {
 
 function showDetails(book) {
   const tags = book.tags;
+  const metadata = [
+    book.seriesTitle || book.seriesPart
+      ? "<p class=\"book-metadata\"><small>SERIES</small>" +
+        escapeText(
+          [book.seriesTitle, book.seriesPart].filter(Boolean).join(" · "),
+        ) +
+        "</p>"
+      : "",
+    book.description
+      ? "<p class=\"book-description\">" + escapeText(book.description) + "</p>"
+      : "",
+  ].join("");
   if (readErrors.has(book))
     return (
       '<p class="form-error">' +
       escapeText(readErrors.get(book)) +
       "</p>" +
-      button("retry:" + book.id, "Retry")
+      button("retry:" + book.id, "Retry") +
+      metadata
     );
-  if (!tags) return "<p>Reading audio tags…</p>";
+  if (!tags) return metadata + "<p>Reading audio tags…</p>";
   const duration = Math.round(tags.duration / 60);
   const facts = [
     duration ? Math.floor(duration / 60) + "h " + (duration % 60) + "m" : "",
@@ -132,7 +145,8 @@ function showDetails(book) {
     "</p>" +
     ((book.narrator ?? tags.narrator)
       ? "<p>Read by " + escapeText(book.narrator ?? tags.narrator) + "</p>"
-      : "")
+      : "") +
+    metadata
   );
 }
 
@@ -173,7 +187,9 @@ function historyPanel(book) {
     ) +
     "</p><small>RECORDED OUTPUT</small><p>" +
     escapeText(history.outputPath) +
-    "</p><p>Bulk conversion skips this book. Review it individually to convert it again.</p></section>"
+    "</p><p>Bulk conversion skips this book. Review it individually to convert it again.</p>" +
+    button("clearMarker:" + book.id, "Clear LAABS badge") +
+    "</section>"
   );
 }
 

@@ -43,8 +43,23 @@ icons.home = "M2 11L12 3l10 8M5 9v12h5v-7h4v7h5V9";
 const DEFAULTS = {
   format: "M4B",
   quality: "Adaptive · Balanced",
+  mode: "Convert",
+  strategy: "Auto",
+  workerLimit: "Auto",
+  fastMode: false,
+  clearKeywordTags: false,
+  lossyProtection: "Cap to source",
+  missingChannels: "Stereo",
+  hqHandling: "Full profile",
+  maxBitrate: "No limit",
+  maxSampleRate: "No limit",
+  manualChannel: "Mono",
+  manualBitrate: "64",
+  manualSampleRate: "22050",
+  maxConcurrentConvert: "2",
+  ffmpegDir: "",
   destination: "",
-  pattern: "Author / Title",
+  pattern: "{Author}/{Title}",
   author: "",
   genre: "",
   flat: "One book per folder",
@@ -59,7 +74,73 @@ const QUALITIES = [
   "Adaptive · High",
   "Mono · 64 kbps",
   "Stereo · 96 kbps",
+  "Custom manual",
 ];
+const MODES = ["Convert", "Pass-through", "Update in place"];
+const STRATEGIES = ["Auto", "Turbo", "Balanced"];
+const WORKER_LIMITS = ["Auto", "1", "2", "4", "6", "8", "All"];
+const MANUAL_BITRATES = ["32", "48", "64", "96", "128", "192", "256", "320"];
+const MANUAL_SAMPLE_RATES = ["16000", "22050", "32000", "44100"];
+
+function engineMode(label) {
+  if (label === "Pass-through") return "pass-through";
+  if (label === "Update in place") return "update-in-place";
+  return "convert";
+}
+
+function engineStrategy(label) {
+  if (label === "Turbo") return "turbo";
+  if (label === "Balanced") return "balanced";
+  return "auto";
+}
+
+function engineWorkerLimit(label) {
+  if (label === "All") return "all";
+  const parsed = Number(label);
+  if (Number.isInteger(parsed) && parsed >= 1) return { fixed: parsed };
+  return "auto";
+}
+
+function buildAudioProfile(s) {
+  const isManual =
+    s.quality === "Custom manual" ||
+    s.quality === "Mono · 64 kbps" ||
+    s.quality === "Stereo · 96 kbps";
+  const goal =
+    s.quality === "Adaptive · Smaller"
+      ? "smaller-files"
+      : s.quality === "Adaptive · High"
+        ? "higher-quality"
+        : "balanced";
+  const manual =
+    s.quality === "Mono · 64 kbps"
+      ? { channelMode: "mono", bitrate: 64, sampleRate: 22050 }
+      : s.quality === "Stereo · 96 kbps"
+        ? { channelMode: "stereo", bitrate: 96, sampleRate: 44100 }
+        : {
+            channelMode: s.manualChannel === "Stereo" ? "stereo" : "mono",
+            bitrate: Number(s.manualBitrate) || 64,
+            sampleRate: Number(s.manualSampleRate) || 22050,
+          };
+  return {
+    mode: isManual ? "manual" : "adaptive",
+    adaptive: {
+      qualityGoal: goal,
+      missingMetadataFallback:
+        s.missingChannels === "Mono" ? "mono" : "stereo",
+      lossySourceProtection:
+        s.lossyProtection === "Allow target" ? "allow-target" : "cap-to-source",
+      maxBitrate: Number(s.maxBitrate) || null,
+      maxSampleRate: Number(s.maxSampleRate) || null,
+      highQualitySourceHandling:
+        s.hqHandling === "Conservative speech"
+          ? "conservative-speech"
+          : "full-profile",
+    },
+    manual,
+    fastMode: Boolean(s.fastMode),
+  };
+}
 const AUDIO_EXTENSIONS = [
   "mp3",
   "m4b",
@@ -97,6 +178,7 @@ let unassignedDocuments = [];
 let existing = new Set(),
   selected = new Set();
 const jobs = [];
+let mediaToolsWarning = "";
 
 const pathKey = (path) => path.replaceAll("/", "\\").toLowerCase();
 const basename = (path) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
@@ -144,7 +226,9 @@ function newBook(
     source,
     companions,
     history,
-    folderSource,
+    // Folder scans identify a folder book by using the same value for source
+    // and folder. Preserve that contract for marker placement after reload.
+    folderSource: folderSource ?? (source && pathKey(source) === pathKey(folder)),
     originalTitle: title,
     key: crypto.randomUUID(),
     title,
@@ -159,32 +243,36 @@ function newBook(
   };
 }
 
-function pathPart(value, fallback) {
-  const clean = value
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-    .trim()
-    .replace(/[. ]+$/, "");
-  if (!clean) return fallback;
-  if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(clean))
-    return "_" + clean;
-  return clean;
-}
-
 function output(b, override = "") {
   const s = settings(b);
+  const mode = engineMode(s.mode);
+  if (mode === "update-in-place") return b.files[0] || "";
   if (typeof override === "string" && override) s.destination = override;
   const folder = s.destination === SOURCE_FOLDER ? b.folder : s.destination;
   if (!folder) return "";
-  const author = s.author || b.author;
-  const parts = [
-    folder.replace(/[\\/]+$/, ""),
-    pathPart(b.title, "Audiobook") + "." + s.format.toLowerCase(),
-  ];
-  if (s.pattern === "Author / Title" && author)
-    parts.splice(1, 0, pathPart(author, "Author"));
-  const separator =
-    folder.includes("\\") || /^[a-z]:/i.test(folder) ? "\\" : "/";
-  return parts.join(separator);
+  if (mode === "pass-through") s.format = passThroughOutputFormat(b.files);
+  return resolveNamingPattern(folder, s.pattern, namingTokens(b, s));
+}
+
+function passThroughOutputFormat(files) {
+  return files.every((file) => /\.mp3$/i.test(file)) ? "MP3" : "M4B";
+}
+
+function passThroughIssue(files) {
+  if (!files.length) return "Pass-through requires at least one source file";
+  const extensions = new Set(
+    files.map((file) => file.split(".").pop()?.toLowerCase() || ""),
+  );
+  if ([...extensions].every((extension) => extension === "mp3")) return "";
+  if (
+    [...extensions].every((extension) =>
+      ["m4b", "m4a", "mp4"].includes(extension),
+    )
+  )
+    return "";
+  if (extensions.has("mp3"))
+    return "Pass-through cannot mix MP3 with M4B, M4A, or MP4 source files";
+  return "Pass-through supports M4B, M4A, MP4 (AAC), or MP3 source files only";
 }
 
 function displayChapter(chapter) {
@@ -206,10 +294,10 @@ function status(b) {
   const job = jobs.findLast((entry) => entry.key === bookKey(b));
   if (job && ["Queued", "Converting", "Cancelling"].includes(job.status))
     return job.status;
-  if (job?.status === "Done" && pathKey(job.path) === pathKey(output(b)))
-    return "Done";
   if (readErrors.has(b)) return "Unavailable";
   if (b.history) return "LAABS";
+  if (job?.status === "Done" && pathKey(job.path) === pathKey(output(b)))
+    return "Done";
   if (existing.has(pathKey(output(b)))) return "Exists";
   if (job?.status === "Failed" || job?.status === "Cancelled")
     return job.status;
@@ -349,6 +437,13 @@ function render() {
   $("#app").innerHTML =
     navigation() +
     '<main id="main" tabindex="-1">' +
+    (mediaToolsWarning
+      ? '<section class="tool-warning" role="status"><span>' +
+        escapeText(mediaToolsWarning) +
+        "</span>" +
+        button("settings", "Open Settings") +
+        "</section>"
+      : "") +
     (loading
       ? '<p class="loading" role="status" aria-live="polite">' +
         escapeText(loading) +
@@ -425,6 +520,12 @@ function editor() {
   if (!b)
     return `<header><h1>Single book</h1></header><div class="empty"><h2>Create one audiobook</h2><p>Choose audio files or a folder for this book. You can adjust the metadata and file order before converting.</p><div class="actions">${importActions}</div></div>`;
   const s = settings(b);
+  const resolvedMode = engineMode(s.mode);
+  const modeLabel = s.mode || "Convert";
+  const strategyLabel = resolvedMode === "convert" ? s.strategy || "Auto" : "";
+  const passThroughFormat = passThroughOutputFormat(b.files);
+  const passThroughProblem =
+    resolvedMode === "pass-through" ? passThroughIssue(b.files) : "";
   const tracks = b.files.slice(trackPage * 30, trackPage * 30 + 30);
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
     <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
@@ -438,7 +539,7 @@ function editor() {
       })
       .join("")}
     <footer>${trackPage ? button("earlier", "Previous") : ""}${(trackPage + 1) * 30 < b.files.length ? button("later", "Next") : ""}</footer></section>
-    <section class="inspector"><h2>Output</h2><div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
+    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags and artwork on the original source file.</p>`}${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
 }
 
 function sourceRows() {
@@ -522,7 +623,13 @@ $("#lose").onclick = () => {
   panel.close();
 };
 document.addEventListener("keydown", (event) => {
-  if (!panel.open || discard.open || $("#covers").open) return;
+  if (
+    !panel.open ||
+    discard.open ||
+    $("#covers").open ||
+    $("#namingHelp")?.open
+  )
+    return;
   if (event.key !== "Enter" || event.isComposing) return;
   const form = panel.querySelector("form");
   const submit = form?.querySelector("[type=submit]");
@@ -590,6 +697,17 @@ function notify(message) {
 const conversionFields = [
   "format",
   "quality",
+  "mode",
+  "strategy",
+  "workerLimit",
+  "lossyProtection",
+  "missingChannels",
+  "hqHandling",
+  "maxBitrate",
+  "maxSampleRate",
+  "manualChannel",
+  "manualBitrate",
+  "manualSampleRate",
   "destination",
   "pattern",
   "author",
@@ -612,9 +730,14 @@ function settingsForm(type, b, bookshelf) {
         ? bookshelf.name + " defaults"
         : "Library defaults";
   const inherit = "Use default · ";
+  const settingField = (key, content) =>
+    `<div class="setting-field" data-setting="${key}">${content}</div>`;
   const choice = (key, label, items) => {
     const suggestions = app ? items : [inherit + inherited[key], ...items];
-    return select(key, label, suggestions, target[key] ?? suggestions[0]);
+    return settingField(
+      key,
+      select(key, label, suggestions, target[key] ?? suggestions[0]),
+    );
   };
   const destination =
     target.destination === SOURCE_FOLDER ? "" : target.destination || "";
@@ -624,6 +747,9 @@ function settingsForm(type, b, bookshelf) {
       field("title", "Title", b.title) +
       field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) +
       field("year", "Year", b.year ?? b.tags?.year) +
+      field("seriesTitle", "Series title", b.seriesTitle ?? "") +
+      field("seriesPart", "Series part / book #", b.seriesPart ?? "") +
+      field("description", "Description", b.description ?? "") +
       '<label>Chapter source<select name="chapter">' +
       [
         "One per file",
@@ -657,13 +783,76 @@ function settingsForm(type, b, bookshelf) {
     ) +
     choice("format", "Output format", ["M4B", "MP3"]) +
     choice("quality", "Audio quality", QUALITIES) +
-    folderPicker(folderConfig) +
-    check(
+    `<details class="advanced-audio"><summary>Advanced audio &amp; engine</summary>` +
+    choice("mode", "Conversion mode", MODES) +
+    choice("strategy", "Conversion strategy", STRATEGIES) +
+    choice(
+      "workerLimit",
+      app ? "Auto scheduler worker budget" : "Turbo worker limit",
+      WORKER_LIMITS,
+    ) +
+    settingField("fastMode", check(
+      "fastMode",
+      "AAC fast encoder preset (-aac_coder fast)",
+      target.fastMode ?? inherited.fastMode,
+    )) +
+    settingField("clearKeywordTags", check(
+      "clearKeywordTags",
+      "Clear keyword tags on write",
+      target.clearKeywordTags ?? inherited.clearKeywordTags,
+    )) +
+    choice("lossyProtection", "Lossy source protection", [
+      "Cap to source",
+      "Allow target",
+    ]) +
+    choice("missingChannels", "When channel detection is unclear", [
+      "Stereo",
+      "Mono",
+    ]) +
+    choice("hqHandling", "High-quality sources (FLAC/WAV/APE/OGG)", [
+      "Full profile",
+      "Conservative speech",
+    ]) +
+    choice("maxBitrate", "Max adaptive bitrate (kbps)", [
+      "No limit",
+      "64",
+      "96",
+      "128",
+    ]) +
+    choice("maxSampleRate", "Max adaptive sample rate (Hz)", [
+      "No limit",
+      "22050",
+      "32000",
+      "44100",
+    ]) +
+    choice("manualChannel", "Custom manual channels", ["Mono", "Stereo"]) +
+    choice("manualBitrate", "Custom manual bitrate (kbps)", MANUAL_BITRATES) +
+    choice(
+      "manualSampleRate",
+      "Custom manual sample rate (Hz)",
+      MANUAL_SAMPLE_RATES,
+    ) +
+    (app
+      ? select(
+          "maxConcurrentConvert",
+          "Overlapping convert jobs",
+          ["1", "2", "3", "4"],
+          String(prefs.maxConcurrentConvert || "2"),
+        ) +
+        field(
+          "ffmpegDir",
+          "Custom FFmpeg folder (optional)",
+          prefs.ffmpegDir || "",
+        )
+      : "") +
+    `</details>` +
+    settingField("destination", folderPicker(folderConfig)) +
+    settingField("source", check(
       "source",
       "Write beside source files",
       target.destination === SOURCE_FOLDER,
-    ) +
-    choice("pattern", "File naming", ["Author / Title", "Title"]) +
+    )) +
+    settingField("pattern", namingField(target.pattern, app)) +
     (app
       ? check(
           "resume",
@@ -703,8 +892,10 @@ function settingsForm(type, b, bookshelf) {
     const values = {};
     for (const key of conversionFields) {
       const value = (data[key] ?? "").trim();
-      if (value && !value.startsWith(inherit)) values[key] = value;
+      if (value && (key === "pattern" || !value.startsWith(inherit)))
+        values[key] = value;
     }
+    if (values.pattern) validateNamingPattern(values.pattern);
     if (data.source) values.destination = SOURCE_FOLDER;
     if (app) {
       const next = {
@@ -713,15 +904,29 @@ function settingsForm(type, b, bookshelf) {
           conversionFields.map((key) => [key, DEFAULTS[key]]),
         ),
         ...values,
+        fastMode: Boolean(form.elements.fastMode?.checked),
+        clearKeywordTags: Boolean(data.clearKeywordTags),
+        maxConcurrentConvert: data.maxConcurrentConvert || "2",
+        ffmpegDir: (data.ffmpegDir ?? "").trim(),
         folders: readFolders(form),
         resume: Boolean(data.resume),
         flat: data.flat,
         nested: data.nested,
       };
       await updatePreferences(next);
+      await syncEngineConfig(next);
+      await checkMediaToolsWarning();
     } else {
       for (const key of conversionFields) delete target[key];
       Object.assign(target, values);
+      if (Boolean(form.elements.fastMode?.checked) !== Boolean(inherited.fastMode))
+        target.fastMode = Boolean(form.elements.fastMode?.checked);
+      else delete target.fastMode;
+      if (
+        Boolean(data.clearKeywordTags) !== Boolean(inherited.clearKeywordTags)
+      )
+        target.clearKeywordTags = Boolean(data.clearKeywordTags);
+      else delete target.clearKeywordTags;
       if (bookshelf) bookshelf.disabled = Boolean(data.disabled);
       if (b) {
         applyBookArt(form, b, data);
@@ -730,6 +935,11 @@ function settingsForm(type, b, bookshelf) {
         for (const key of ["narrator", "year"]) {
           if (data[key].trim() === (b.tags?.[key] || "")) delete b[key];
           else b[key] = data[key].trim();
+        }
+        for (const key of ["seriesTitle", "seriesPart", "description"]) {
+          const val = (data[key] ?? "").trim();
+          if (val) b[key] = val;
+          else delete b[key];
         }
         b.chapter = data.chapter;
         if (data.group) {
@@ -743,6 +953,7 @@ function settingsForm(type, b, bookshelf) {
   });
   const form = panel.querySelector("form");
   bindFolderPicker(form, folderConfig);
+  const updateNaming = bindNamingField(form, app, b, inherited);
   if (b) {
     bindBookArt(form, b);
     for (const key of ["author", "genre"])
@@ -757,6 +968,46 @@ function settingsForm(type, b, bookshelf) {
   };
   source.onchange = updateDestination;
   updateDestination();
+  const resolvedChoice = (key) => {
+    const value = form.elements[key]?.value || "";
+    return !app && value.startsWith(inherit) ? inherited[key] : value;
+  };
+  const showSetting = (key, visible) => {
+    const field = form.querySelector(`[data-setting="${key}"]`);
+    if (field) field.hidden = !visible;
+  };
+  const syncConversionControls = () => {
+    const mode = resolvedChoice("mode");
+    const quality = resolvedChoice("quality");
+    const format = resolvedChoice("format");
+    const converts = mode === "Convert";
+    const isAdaptive = quality.startsWith("Adaptive ·");
+    const isCustomManual = quality === "Custom manual";
+
+    for (const key of ["format", "quality", "strategy", "workerLimit"])
+      showSetting(key, converts);
+    showSetting("fastMode", converts);
+    for (const key of [
+      "lossyProtection",
+      "missingChannels",
+      "hqHandling",
+      "maxBitrate",
+      "maxSampleRate",
+    ])
+      showSetting(key, converts && isAdaptive);
+    for (const key of ["manualChannel", "manualBitrate", "manualSampleRate"])
+      showSetting(key, converts && isCustomManual);
+    for (const key of ["destination", "source", "pattern"])
+      showSetting(key, mode !== "Update in place");
+
+    // Disabled controls are omitted from FormData, so save reads this checkbox
+    // directly and its inherited/local override remains intact while MP3 is on.
+    const fastMode = form.elements.fastMode;
+    if (fastMode) fastMode.disabled = converts && format === "MP3";
+  };
+  for (const key of ["mode", "quality", "format"])
+    form.elements[key]?.addEventListener("change", syncConversionControls);
+  syncConversionControls();
   form.dataset.initial = formState(form);
   const reset = panel.querySelector('[data-do="resetDefaults"]');
   if (reset)
@@ -767,9 +1018,17 @@ function settingsForm(type, b, bookshelf) {
         else input.value = "";
       }
       if (form.elements.copyFiles) form.elements.copyFiles.checked = true;
+      if (form.elements.fastMode)
+        form.elements.fastMode.checked = Boolean(inherited.fastMode);
+      if (form.elements.clearKeywordTags)
+        form.elements.clearKeywordTags.checked = Boolean(
+          inherited.clearKeywordTags,
+        );
       form.elements.destination.dispatchEvent(new Event("change"));
       source.checked = false;
       updateDestination();
+      updateNaming();
+      syncConversionControls();
     };
 }
 
@@ -1025,8 +1284,14 @@ async function action(key, arg, element) {
     case "cancelCurrent":
       await cancelCurrent();
       return;
+    case "cancelJob":
+      await cancelJob(arg);
+      return;
+    case "clearMarker":
+      await clearBookMarker(b);
+      return;
     case "removeJob":
-      removeJob(arg);
+      await removeJob(arg);
       return;
     case "clearJobs":
       clearFinished();

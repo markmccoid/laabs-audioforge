@@ -1,0 +1,37 @@
+.naming-field {
+  display: grid;
+  gap: 7px;
+}
+
+.naming-tools {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.naming-help-button {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+[data-naming-preview] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding-top: 5px;
+}
+
+#namingHelp {
+  width: min(560px, 94vw);
+}
+
+#namingHelp ul {
+  margin: 10px 0 18px;
+  padding-left: 20px;
+}
+
+#namingHelp code {
+  color: var(--accent);
+  font-weight: 650;
+}

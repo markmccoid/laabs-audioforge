@@ -5,9 +5,8 @@ let importInProgress = false;
 let projectOpening = false;
 let existCheck = 0;
 let reviewing = null;
-let running = null;
 let queueRunning = false;
-let cancelInFlight = null;
+let historySaveTimer = null;
 
 function invoke(command, args = {}) {
   if (!native?.core?.invoke)
@@ -80,6 +79,10 @@ function useLibrary(id, project) {
   originalFolder = project.source;
   root = project.root;
   books = project.books;
+  for (const book of books)
+    book.folderSource ??= Boolean(
+      book.source && pathKey(book.source) === pathKey(book.folder),
+    );
   groups = project.groups;
   library = project.library;
   selected.clear();
@@ -319,39 +322,90 @@ async function refreshExisting() {
 const isPending = (job) =>
   ["Queued", "Converting", "Cancelling"].includes(job.status);
 
+async function syncEngineConfig(p = prefs) {
+  try {
+    await invoke("configure_engine", {
+      maxConcurrentConvert: Number(p.maxConcurrentConvert) || 2,
+      workerLimit: engineWorkerLimit(p.workerLimit),
+      ffmpegDir: p.ffmpegDir || "",
+    });
+  } catch {
+    // Non-fatal in browser-only preview.
+  }
+}
+
+async function clearBookMarker(book) {
+  if (!book) return;
+  const removed = await invoke("clear_conversion_marker", {
+    files: book.files,
+    folder: book.folderSource ? book.folder : null,
+  });
+  if (!removed) {
+    notify("No matching LAABS marker was found.");
+    return;
+  }
+  book.history = null;
+  if (panel.open) panel.close();
+  if (activeId && book.id !== -1) await saveLibrary();
+  render();
+  notify("Cleared LAABS conversion badge.");
+}
+
+function knownSourceKeys(list = []) {
+  const knownBooks = [...books, ...(solo ? [solo] : []), ...list];
+  const paths = knownBooks.flatMap((book) => book.files || []);
+  for (const job of jobs)
+    if (isPending(job)) paths.push(...(job.request?.files || []));
+  return new Set(paths.filter(Boolean).map(pathKey));
+}
+
 async function review(
   list,
   mode,
   destination = "",
   copyChoices = new Map(),
   initialState,
+  replaceExisting = false,
 ) {
   const session = { list, mode, view, projectId: activeId };
   reviewing = session;
   if (!(await prepareReview(session))) return;
-  const targeted = list.map((book) => ({
-    book,
-    path: output(book, destination),
-  }));
-  const found = await findExisting(targeted.map((item) => item.path));
+  const targeted = list.map((book) => {
+    const s = settings(book);
+    const resolvedMode = engineMode(s.mode);
+    const path =
+      resolvedMode === "update-in-place"
+        ? book.files[0] || ""
+        : output(book, destination);
+    return { book, path, s, resolvedMode };
+  });
+  const found = await findExisting(
+    targeted
+      .filter((item) => item.resolvedMode !== "update-in-place")
+      .map((item) => item.path),
+  );
   if (
     reviewing !== session ||
     session.view !== view ||
     session.projectId !== activeId
   )
     return;
-  for (const { path } of targeted) {
-    if (!path) continue;
+  for (const { path, resolvedMode } of targeted) {
+    if (!path || resolvedMode === "update-in-place") continue;
     const key = pathKey(path);
     if (found.has(key)) existing.add(key);
     else existing.delete(key);
   }
   refresh();
   const taken = new Set(jobs.filter(isPending).map((job) => pathKey(job.path)));
+  const sources = knownSourceKeys(list);
   const ready = [];
   const skipped = new Map();
-  for (const { book, path } of targeted) {
+  let hasExistingCollision = false;
+  for (const { book, path, s, resolvedMode } of targeted) {
     const key = pathKey(path);
+    const passThroughProblem =
+      resolvedMode === "pass-through" ? passThroughIssue(book.files) : "";
     let reason = "";
     if (!book.on) reason = "Excluded book";
     else if (mode === "review" && groupOf(book)?.disabled)
@@ -359,23 +413,35 @@ async function review(
     else if (book.history && mode !== "singleReview")
       reason = "Previously converted with LAABS";
     else if (readErrors.has(book)) reason = "Source unavailable or unreadable";
+    else if (resolvedMode === "update-in-place" && book.files.length !== 1)
+      reason = "Update in place requires a single file";
+    else if (
+      resolvedMode === "update-in-place" &&
+      !/\.(m4b|m4a|mp3)$/i.test(book.files[0] || "")
+    )
+      reason = "Update in place supports M4B, M4A, or MP3 source files";
+    else if (passThroughProblem) reason = passThroughProblem;
     else if (!path) reason = "Output folder needed";
     else if (jobs.some((job) => job.key === bookKey(book) && isPending(job)))
       reason = "Already in the queue";
     else if (taken.has(key)) reason = "Duplicate output path";
-    else if (book.files.some((file) => pathKey(file) === key))
-      reason = "Output matches a source file";
-    else if (found.has(key)) reason = "Output already exists";
+    else if (resolvedMode !== "update-in-place" && sources.has(key))
+      reason = "Output matches a known source file";
+    else if (resolvedMode !== "update-in-place" && found.has(key)) {
+      hasExistingCollision = true;
+      if (!replaceExisting) reason = "Output already exists";
+    }
     if (reason) {
       if (!skipped.has(reason)) skipped.set(reason, []);
       skipped.get(reason).push(book.title);
       continue;
     }
     taken.add(key);
-    const { author, genre, quality } = settings(book);
     ready.push({
       id: crypto.randomUUID(),
       key: bookKey(book),
+      projectId: activeId,
+      source: book.source || book.folder,
       title: book.title,
       path,
       status: "Queued",
@@ -385,13 +451,26 @@ async function review(
         files: [...book.files],
         output: path,
         title: book.title,
-        author: author || book.author,
-        genre,
+        author: s.author || book.author,
+        genre: s.genre,
         narrator: book.narrator ?? book.tags?.narrator ?? "",
         year: book.year ?? book.tags?.year ?? "",
+        seriesTitle: book.seriesTitle ?? "",
+        seriesPart: book.seriesPart ?? "",
+        description: book.description ?? "",
+        clearKeywordTags: Boolean(s.clearKeywordTags),
         coverPath: book.coverPath || null,
-        companions: [...(book.companions || [])],
-        quality,
+        companions:
+          resolvedMode === "update-in-place" ? [] : [...(book.companions || [])],
+        quality: s.quality,
+        audioProfile: buildAudioProfile(s),
+        fastMode: Boolean(s.fastMode),
+        mode: resolvedMode,
+        strategy: engineStrategy(s.strategy),
+        workerLimit: engineWorkerLimit(s.workerLimit),
+        overwriteExisting:
+          resolvedMode !== "update-in-place" && Boolean(replaceExisting),
+        sourceFolder: book.folderSource ? book.folder : null,
         chapters: chapterNames(book),
       },
     });
@@ -404,13 +483,33 @@ async function review(
     emptyLabel:
       mode === "singleReview" ? undefined : "Use each book’s destination",
   };
+  const hasOutputJobs = ready.some(
+    (job) => job.request.mode !== "update-in-place",
+  );
+  const hasInPlaceJobs = ready.some(
+    (job) => job.request.mode === "update-in-place",
+  );
   for (const b of list)
     if (!copyChoices.has(bookKey(b)))
       copyChoices.set(bookKey(b), b.copyFiles !== false);
   modal(
     "Review conversion",
     `<h2>${ready.length} ready · ${targeted.length - ready.length} skipped</h2>` +
-      folderPicker(picker) +
+      (hasOutputJobs ? folderPicker(picker) : "") +
+      (hasExistingCollision || replaceExisting
+        ? check(
+            "replaceExisting",
+            "Replace existing output files (never overwrites source audio)",
+            replaceExisting,
+          )
+        : "") +
+      (hasInPlaceJobs
+        ? check(
+            "confirmUpdateInPlace",
+            "I understand this updates the original source file in place.",
+            false,
+          )
+        : "") +
       [...skipped]
         .map(
           ([reason, titles]) =>
@@ -426,13 +525,23 @@ async function review(
         )
         .join("") +
       (ready.length
-        ? `<details open><summary>Planned outputs</summary>${ready.map((job, i) => "<p>" + escapeText(job.path) + "</p>" + (job.request.companions.length ? check("copy-" + i, "Copy " + count(job.request.companions.length, "companion file"), copyChoices.get(job.key)) : "")).join("")}</details>`
+        ? `<details open><summary>Planned outputs</summary>${ready.map((job, i) => job.request.mode === "update-in-place" ? "<p><span class=\"badge engine\">Update in place</span> " + escapeText(job.path) + "</p>" : "<p>" + escapeText(job.path) + "</p>" + (job.request.companions.length ? check("copy-" + i, "Copy " + count(job.request.companions.length, "companion file"), copyChoices.get(job.key)) : "")).join("")}</details>`
         : "") +
       (targeted.length ? "" : "<p>No books match the current selection.</p>"),
     ready.length
       ? (data) => {
-          if (reviewing !== session || data.destination !== destination)
+          if (
+            reviewing !== session ||
+            (hasOutputJobs && data.destination !== destination)
+          )
             throw new Error("Wait for the destination check to finish.");
+          if (
+            hasInPlaceJobs &&
+            !data.confirmUpdateInPlace
+          ) {
+            showFormError("Confirm the in-place update before queueing it.");
+            return false;
+          }
           ready.forEach((job, i) => {
             if (!data["copy-" + i]) job.request.companions = [];
           });
@@ -448,7 +557,7 @@ async function review(
   bindFolderPicker(form, picker);
   // Rechecking a destination rebuilds the dialog. Keep the original cancel baseline.
   form.dataset.initial = initialState ?? formState(form);
-  form.elements.destination.addEventListener("change", async () => {
+  const recheck = async () => {
     const submit = form.querySelector("[type=submit]");
     if (submit) submit.disabled = true;
     ready.forEach((job, i) => {
@@ -462,18 +571,30 @@ async function review(
         form.elements.destination.value,
         copyChoices,
         form.dataset.initial,
+        Boolean(form.elements.replaceExisting?.checked),
       );
     } catch (error) {
       if (panel.contains(form)) showFormError(errorMessage(error));
     }
-  });
+  };
+  form.elements.destination?.addEventListener("change", recheck);
+  form.elements.replaceExisting?.addEventListener("change", recheck);
 }
 
 function queueView() {
   const waiting = jobs.filter((job) => job.status === "Queued").length;
+  const active = jobs.filter(
+    (job) => job.status === "Converting" || job.status === "Cancelling",
+  ).length;
   const finished = jobs.some((job) => !isPending(job));
-  return `<header><div><h1>Conversion queue</h1>${jobs.length ? "<p>" + count(waiting, "book") + " waiting</p>" : ""}</div>
-    <div class="line">${waiting && !queueRunning ? button("startQueue", "Start conversion", "next", "primary") : ""}${finished ? button("clearJobs", "Clear finished") : ""}</div></header>
+  const summary = [
+    active ? count(active, "active") : "",
+    waiting ? count(waiting, "book") + " waiting" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return `<header><div><h1>Conversion queue</h1>${summary ? "<p>" + summary + "</p>" : ""}</div>
+    <div class="line">${waiting ? button("startQueue", "Start conversion", "next", "primary") : ""}${finished ? button("clearJobs", "Clear finished") : ""}</div></header>
     ${
       jobs.length
         ? jobs
@@ -481,9 +602,10 @@ function queueView() {
               (
                 job,
               ) => `<article class="queue-job" data-job="${job.id}"><div class="line"><h2>${escapeText(job.title)}</h2><span class="badge" data-state="${job.status}">${job.status}</span></div>
+      ${queueEngineBadges(job)}
       <p class="location">${escapeText(job.path)}</p>
-      ${job === running ? `<div class="line"><progress max="100" value="${job.progress}" aria-label="Conversion progress"></progress><span class="progress-value">${Math.round(job.progress)}%</span>${job.status === "Converting" ? button("cancelCurrent", "Cancel current") : ""}</div>` : ""}
-      ${job.status === "Queued" ? button("removeJob:" + job.id, "Remove") : ""}
+      ${job.status === "Converting" || job.status === "Cancelling" ? `<div class="line"><progress max="100" value="${job.progress}" aria-label="Conversion progress"></progress><span class="progress-value">${Math.round(job.progress)}%</span>${job.status === "Converting" ? button("cancelJob:" + job.id, "Cancel") : ""}</div>` : ""}
+      ${job.status === "Queued" ? button("removeJob:" + job.id, job.dispatched ? "Cancel" : "Remove") : ""}
       ${job.error ? '<p class="form-error">' + escapeText(job.error) + "</p>" : ""}</article>`,
             )
             .join("")
@@ -492,6 +614,22 @@ function queueView() {
           button("book", "Single book", "book") +
           "</div></div>"
     }`;
+}
+
+function queueEngineBadges(job) {
+  const mode =
+    job.request?.mode === "pass-through"
+      ? "Pass-through"
+      : job.request?.mode === "update-in-place"
+        ? "Update in place"
+        : "Convert";
+  const strategy =
+    mode === "Convert"
+      ? { auto: "Auto", turbo: "Turbo", balanced: "Balanced" }[
+          job.request?.strategy || "auto"
+        ]
+      : "";
+  return `<div class="engine-badges"><span class="badge engine">${escapeText(mode)}</span>${strategy ? `<span class="badge engine">${escapeText(strategy)}</span>` : ""}</div>`;
 }
 
 function renderQueue() {
@@ -507,14 +645,69 @@ function renderQueue() {
   if (view === "library") refresh();
 }
 
-function onProgress(value) {
-  if (!running || !Number.isFinite(value)) return;
-  running.progress = Math.max(running.progress, Math.min(100, value));
-  const row = document.querySelector('[data-job="' + running.id + '"]');
+function scheduleHistorySave() {
+  if (!activeId || historySaveTimer) return;
+  historySaveTimer = setTimeout(() => {
+    historySaveTimer = null;
+    saveLibrary().catch((error) => notify(errorMessage(error)));
+  }, 100);
+}
+
+async function refreshCompletedBookHistory(job) {
+  const book =
+    books.find((entry) => bookKey(entry) === job.key) ||
+    (solo && bookKey(solo) === job.key ? solo : null);
+  if (!book) return;
+  if (book.id !== -1 && job.projectId !== activeId) return;
+  try {
+    const extras = await invoke("book_extras", {
+      files: book.files,
+      folder: book.folderSource ? book.folder : null,
+    });
+    if (
+      (book.id === -1 && solo !== book) ||
+      (book.id !== -1 &&
+        (job.projectId !== activeId || !books.includes(book)))
+    )
+      return;
+    // Read the marker through the normal extra scan rather than fabricating
+    // history from the job. This is constant work per completed book.
+    book.history = extras.history || null;
+    if (book.id !== -1) scheduleHistorySave();
+    if (view === "library") refresh();
+    else if (view === "book" && current() === book) render();
+  } catch {
+    // The output itself is still shown as complete; a future library refresh
+    // can read the marker when the source drive becomes available.
+  }
+}
+
+function onJobUpdate(update) {
+  const job = jobs.find((entry) => entry.id === update.jobId);
+  if (!job) return;
+  const statusChanged = job.status !== update.status;
+  job.status = update.status;
+  if (Number.isFinite(update.percent)) {
+    job.progress =
+      update.status === "Done"
+        ? 100
+        : Math.max(job.progress, Math.min(100, update.percent));
+  }
+  if (update.error) job.error = update.error;
+  if (update.status === "Done") {
+    existing.add(pathKey(update.output || job.path));
+    void refreshCompletedBookHistory(job);
+  }
+  if (statusChanged) {
+    renderQueue();
+    return;
+  }
+  const row = document.querySelector('[data-job="' + job.id + '"]');
   if (row) {
-    row.querySelector("progress").value = running.progress;
-    row.querySelector(".progress-value").textContent =
-      Math.round(running.progress) + "%";
+    const bar = row.querySelector("progress");
+    const label = row.querySelector(".progress-value");
+    if (bar) bar.value = job.progress;
+    if (label) label.textContent = Math.round(job.progress) + "%";
   }
 }
 
@@ -522,27 +715,22 @@ async function startQueue() {
   if (queueRunning) return;
   queueRunning = true;
   try {
-    while (true) {
-      const job = jobs.find((item) => item.status === "Queued");
-      if (!job) break;
-      running = job;
-      job.status = "Converting";
-      renderQueue();
-      try {
-        await invoke("convert", { request: job.request });
-        job.status = "Done";
-        existing.add(pathKey(job.path));
-      } catch (error) {
-        const message = errorMessage(error);
-        job.status = /cancelled|canceled/i.test(message)
-          ? "Cancelled"
-          : "Failed";
-        job.error = message;
-      } finally {
-        if (cancelInFlight) await cancelInFlight.catch(() => {});
-        running = null;
-        renderQueue();
-      }
+    await syncEngineConfig();
+    const pending = jobs.filter(
+      (item) => item.status === "Queued" && !item.dispatched,
+    );
+    if (!pending.length) return;
+    for (const job of pending) job.dispatched = true;
+    try {
+      await invoke("enqueue_jobs", {
+        jobs: pending.map((job) => ({
+          jobId: job.id,
+          request: job.request,
+        })),
+      });
+    } catch (error) {
+      for (const job of pending) job.dispatched = false;
+      throw error;
     }
   } finally {
     queueRunning = false;
@@ -550,29 +738,62 @@ async function startQueue() {
   }
 }
 
-async function cancelCurrent() {
-  if (!running || cancelInFlight) return;
-  const job = running;
-  job.status = "Cancelling";
-  renderQueue();
-  try {
-    cancelInFlight = invoke("cancel_conversion");
-    await cancelInFlight;
-  } catch (error) {
-    if (job.status === "Cancelling") job.status = "Converting";
+async function cancelJob(id) {
+  const job = jobs.find((entry) => entry.id === id);
+  if (!job) return;
+  const previous = job.status;
+  if (job.status === "Converting") {
+    job.status = "Cancelling";
     renderQueue();
+  }
+  try {
+    const cancelled = await invoke("cancel_job", { jobId: id });
+    if (!cancelled && job.status === "Cancelling") {
+      job.status = previous;
+      renderQueue();
+      notify("This conversion is no longer active.");
+    }
+  } catch (error) {
+    if (job.status === "Cancelling") {
+      job.status = previous;
+      renderQueue();
+    }
     throw error;
-  } finally {
-    cancelInFlight = null;
   }
 }
 
-function removeJob(id) {
+async function cancelCurrent() {
+  const active = jobs.find((entry) => entry.status === "Converting");
+  if (active) await cancelJob(active.id);
+}
+
+async function removeJob(id) {
   const index = jobs.findIndex(
     (job) => job.id === id && job.status === "Queued",
   );
-  if (index >= 0) jobs.splice(index, 1);
+  if (index < 0) return;
+  const job = jobs[index];
+  if (!job.dispatched) {
+    jobs.splice(index, 1);
+    renderQueue();
+    return;
+  }
+  job.status = "Cancelling";
   renderQueue();
+  try {
+    const cancelled = await invoke("cancel_job", { jobId: id });
+    if (!cancelled && job.status === "Cancelling") {
+      job.status = "Queued";
+      renderQueue();
+      notify("This queued conversion is no longer active.");
+    }
+  } catch (error) {
+    if (job.status === "Cancelling") {
+      job.status = "Queued";
+      renderQueue();
+    }
+    throw error;
+  }
 }
 
 function clearFinished() {
@@ -581,26 +802,48 @@ function clearFinished() {
   renderQueue();
 }
 
+async function checkMediaToolsWarning() {
+  try {
+    const tools = await invoke("check_media_tools");
+    const missing = [
+      !tools.ffmpegOk && "FFmpeg",
+      !tools.ffprobeOk && "FFprobe",
+      !tools.hasAac && "AAC encoder",
+      !tools.hasMp3 && "MP3 encoder",
+    ].filter(Boolean);
+    mediaToolsWarning = missing.length
+      ? "Media tools need attention: " + missing.join(", ") + "."
+      : "";
+  } catch {
+    mediaToolsWarning =
+      "Media tools could not be checked. Confirm FFmpeg and FFprobe in Settings.";
+  }
+  render();
+}
+
 async function boot() {
   render();
   if (!native?.event?.listen || !native?.core?.invoke) {
     notify("Open the AudioForge desktop app to access local files.");
     return;
   }
-  const [preferences, cards, progress, close] = await Promise.allSettled([
+  const [preferences, cards, jobUpdates, close] = await Promise.allSettled([
     invoke("load_preferences"),
     invoke("list_projects"),
-    native.event.listen("conversion-progress", ({ payload }) =>
-      onProgress(payload),
+    native.event.listen("conversion-job-update", ({ payload }) =>
+      onJobUpdate(payload),
     ),
     native.event.listen("conversion-active", () =>
       notify(
-        "A book is converting. Cancel the current conversion or wait for it to finish before closing AudioForge.",
+        "A book is converting. Cancel active conversions or wait for them to finish before closing AudioForge.",
       ),
     ),
   ]);
-  if (preferences.status === "fulfilled")
+  if (preferences.status === "fulfilled") {
     prefs = { ...DEFAULTS, ...preferences.value };
+  }
+  await syncEngineConfig(prefs);
+  void checkMediaToolsWarning();
   if (cards.status === "fulfilled")
     recent = cards.value.sort((a, b) => b.time - a.time);
   if (prefs.resume && recent.length) {
@@ -610,7 +853,7 @@ async function boot() {
   } else {
     render();
   }
-  const failures = [preferences, cards, progress, close].filter(
+  const failures = [preferences, cards, jobUpdates, close].filter(
     (item) => item.status === "rejected",
   );
   if (failures.length)
@@ -763,6 +1006,7 @@ function planLibraryRefresh(previous, found) {
       id: index,
       key: bookKey(old),
       source: item.source,
+      folderSource: old.folderSource ?? fresh.folderSource,
       companions: item.companions,
       history: item.history,
       folder: item.folder,
