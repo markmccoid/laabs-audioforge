@@ -166,6 +166,120 @@ fn writes_mp3_tags_and_custom_chapter_names() {
     assert_no_workspace(directory.path());
 }
 
+#[test]
+fn renames_embedded_chapters_in_mp3_and_m4b_without_changing_boundaries() {
+    let directory = tempfile::tempdir().unwrap();
+    let metadata = directory.path().join("source.ffmeta");
+    fs::write(
+        &metadata,
+        ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=600\ntitle=First\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=600\nEND=1500\ntitle=Second\n",
+    )
+    .unwrap();
+    for (ext, codec) in [("mp3", "libmp3lame"), ("m4b", "aac")] {
+        let source = directory.path().join(format!("Source.{ext}"));
+        ffmpeg_sample(
+            &source,
+            "sine=duration=1.5:sample_rate=44100",
+            &[
+                "-f",
+                "ffmetadata",
+                "-i",
+                metadata.to_str().unwrap(),
+                "-map",
+                "0:a:0",
+                "-map_chapters",
+                "1",
+                "-c:a",
+                codec,
+            ],
+        );
+        let details = tauri::async_runtime::block_on(crate::metadata::inspect_book(vec![source
+            .to_string_lossy()
+            .into_owned()]))
+        .unwrap();
+        let details = serde_json::to_value(details).unwrap();
+        assert_eq!(details["chapterCount"], 2);
+        let chapter = &details["audioFiles"][0]["chapters"][1];
+        assert_eq!(chapter["title"], "Second");
+        let renamed = serde_json::from_value(serde_json::json!([{
+            "fileIndex": 0, "chapterIndex": 1,
+            "startSeconds": chapter["startSeconds"],
+            "endSeconds": chapter["endSeconds"],
+            "title": "New name"
+        }]))
+        .unwrap();
+        let original = inspect(&source);
+        for (folder, mode) in [
+            ("Converted", ConversionMode::Convert),
+            ("Copied", ConversionMode::PassThrough),
+            ("In place", ConversionMode::UpdateInPlace),
+        ] {
+            let output = if mode == ConversionMode::UpdateInPlace {
+                source.clone()
+            } else {
+                directory
+                    .path()
+                    .join(folder)
+                    .join("Ana & Co")
+                    .join(format!("Ana & Co-The Book.{ext}"))
+            };
+            let mut job = request(&[&source], &output, &[]);
+            job.embedded_titles = Vec::<chapters::EmbeddedTitle>::clone(&renamed);
+            job.mode = mode;
+            job.write_marker = false;
+            convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+            let result = inspect(&output);
+            assert_eq!(result["chapters"][0]["tags"]["title"], "First");
+            assert_eq!(result["chapters"][1]["tags"]["title"], "New name");
+            assert_eq!(
+                result["chapters"][1]["start_time"],
+                original["chapters"][1]["start_time"]
+            );
+            if mode != ConversionMode::UpdateInPlace {
+                assert_eq!(inspect(&source)["chapters"][1]["tags"]["title"], "Second");
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_conversion_excludes_removed_audio_and_preserves_book_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("Source");
+    fs::create_dir(&source).unwrap();
+    let first = source.join("01.wav");
+    let removed = source.join("02.wav");
+    let third = source.join("03.wav");
+    for (file, duration) in [(&first, 1), (&removed, 4), (&third, 2)] {
+        ffmpeg_sample(file, &format!("sine=duration={duration}"), &[]);
+    }
+    let output = directory
+        .path()
+        .join("Exports")
+        .join("Author")
+        .join("Author-Book.m4b");
+    let mut job = request(&[&third, &first], &output, &[]);
+    job.excluded_files = vec![removed.to_string_lossy().into_owned()];
+    job.source_folder = Some(source.to_string_lossy().into_owned());
+    job.chapter_plan = Some(vec![chapters::Group {
+        title: "Part One".into(),
+        file_indices: vec![0, 1],
+    }]);
+    convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let media = inspect(&output);
+    let chapters = media["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 1);
+    assert_eq!(chapters[0]["tags"]["title"], "Part One");
+    assert!((chapter_time(&chapters[0], "end_time") - 3.0).abs() < 0.1);
+    assert!((chapter_time(&media["format"], "duration") - 3.0).abs() < 0.1);
+    assert!(removed.is_file());
+    let marker_path = markers::marker_write_path(&[first, removed, third], Some(&source)).unwrap();
+    let marker: Value = serde_json::from_slice(&fs::read(marker_path).unwrap()).unwrap();
+    assert_eq!(marker["sourceFiles"].as_array().unwrap().len(), 3);
+}
+
 fn picture(path: &Path, size: &str) {
     ffmpeg_sample(
         path,
@@ -511,6 +625,42 @@ fn turbo_and_streaming_balanced_both_produce_accurate_multi_file_m4b_and_mp3() {
         }
     }
     assert_no_workspace(directory.path());
+}
+
+#[test]
+fn turbo_places_chapters_using_aac_frames_with_variable_packet_sizes() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = directory.path().join("Quiet opening.wav");
+    let second = directory.path().join("Closing.wav");
+    ffmpeg_sample(
+        &first,
+        r"aevalsrc=if(lt(t\,12)\,0\,0.8*sin(2*PI*440*t)):d=24:s=22050",
+        &[],
+    );
+    ffmpeg_sample(
+        &second,
+        "sine=frequency=880:duration=3:sample_rate=22050",
+        &[],
+    );
+
+    let output = directory.path().join("Book.m4b");
+    let mut job = request(&[&first, &second], &output, &["Opening", "Closing"]);
+    job.strategy = Strategy::Turbo;
+    job.write_marker = false;
+    convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let media = inspect(&output);
+    let audio_seconds = chapter_time(&media["streams"][0], "duration");
+    let chapters = media["chapters"].as_array().unwrap();
+    assert_eq!(chapters.len(), 2);
+    let second_start = chapter_time(&chapters[1], "start_time");
+    assert!((second_start - 24.0).abs() < 0.1, "{second_start}");
+    let last_end = chapter_time(&chapters[1], "end_time");
+    assert!(
+        (last_end - audio_seconds).abs() <= 0.001,
+        "{last_end} vs {audio_seconds}"
+    );
+    assert!((audio_seconds - 27.0).abs() < 0.2, "{audio_seconds}");
 }
 
 #[test]

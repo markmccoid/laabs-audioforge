@@ -1,6 +1,6 @@
 use super::audio::ResolvedAudioSettings;
 use super::chapters::SourceChapter;
-use super::probe::{probe_file, Probe};
+use super::probe::{count_audio_packets, probe_file, Probe};
 use super::{process, source_error, workspace_error, OutputFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -160,9 +160,9 @@ fn compute_split_points(duration: f64, chapters: &[SourceChapter]) -> Vec<f64> {
 
 pub(crate) struct TurboEncodeResult {
     pub audio_path: PathBuf,
-    /// Cumulative milliseconds per input file (`len == inputs.len() + 1`), measured from actual encoded chunks.
-    pub boundaries_ms: Vec<u64>,
-    pub total_ms: u64,
+    /// Cumulative encoded time per input file, including the initial zero.
+    pub boundaries: Vec<u64>,
+    pub timebase_hz: u32,
     #[allow(dead_code)]
     pub worker_count: usize,
 }
@@ -187,7 +187,7 @@ pub(crate) fn encode_parallel(
     let per_process_threads = (worker_count > 1).then_some(1u32);
 
     let queue: Mutex<VecDeque<usize>> = Mutex::new((0..total_tasks).collect());
-    let chunk_durations_ms: Mutex<Vec<u64>> = Mutex::new(vec![0; total_tasks]);
+    let chunk_lengths: Mutex<Vec<u64>> = Mutex::new(vec![0; total_tasks]);
     let first_error: Mutex<Option<String>> = Mutex::new(None);
     let abort = AtomicBool::new(false);
     let completed = AtomicUsize::new(0);
@@ -195,7 +195,7 @@ pub(crate) fn encode_parallel(
     thread::scope(|scope| {
         for _ in 0..worker_count {
             let queue = &queue;
-            let chunk_durations_ms = &chunk_durations_ms;
+            let chunk_lengths = &chunk_lengths;
             let first_error = &first_error;
             let abort = &abort;
             let completed = &completed;
@@ -208,16 +208,14 @@ pub(crate) fn encode_parallel(
                     break;
                 };
                 let task = &tasks[task_index];
-                let res = encode_one_chunk(task, format, settings, per_process_threads, cancel, abort)
-                    .and_then(|()| {
-                        let probed = probe_file(&task.chunk_path, cancel)?;
-                        Ok((probed.estimated_seconds() * 1_000.0).round() as u64)
-                    });
+                let res =
+                    encode_one_chunk(task, format, settings, per_process_threads, cancel, abort)
+                        .and_then(|()| chunk_length(&task.chunk_path, format, cancel, abort));
 
                 match res {
-                    Ok(duration_ms) => {
-                        if let Ok(mut guard) = chunk_durations_ms.lock() {
-                            guard[task_index] = duration_ms.max(1);
+                    Ok(length) => {
+                        if let Ok(mut guard) = chunk_lengths.lock() {
+                            guard[task_index] = length;
                         }
                         let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
                         let pct = 10 + ((done as f64 / total_tasks as f64) * 34.0) as u32;
@@ -242,21 +240,25 @@ pub(crate) fn encode_parallel(
         return Err(error);
     }
 
-    let durations = chunk_durations_ms
+    let lengths = chunk_lengths
         .into_inner()
         .map_err(|_| "Could not collect chunk durations.".to_owned())?;
 
-    let mut per_file_ms = vec![0u64; input_count];
-    for (task, duration_ms) in tasks.iter().zip(&durations) {
-        per_file_ms[task.file_index] = per_file_ms[task.file_index].saturating_add(*duration_ms);
+    let mut per_file_lengths = vec![0u64; input_count];
+    for (task, length) in tasks.iter().zip(lengths) {
+        per_file_lengths[task.file_index] += length;
     }
-    let mut boundaries_ms = Vec::with_capacity(input_count + 1);
-    boundaries_ms.push(0);
-    let mut running_ms = 0u64;
-    for file_ms in per_file_ms {
-        running_ms = running_ms.saturating_add(file_ms);
-        boundaries_ms.push(running_ms);
+    let mut boundaries = Vec::with_capacity(input_count + 1);
+    boundaries.push(0);
+    let mut position = 0;
+    for length in per_file_lengths {
+        position += length;
+        boundaries.push(position);
     }
+    let timebase_hz = match format {
+        OutputFormat::M4b | OutputFormat::M4a => settings.sample_rate,
+        OutputFormat::Mp3 => 1_000,
+    };
 
     let audio_path = if tasks.len() == 1 {
         tasks[0].chunk_path.clone()
@@ -294,10 +296,30 @@ pub(crate) fn encode_parallel(
 
     Ok(TurboEncodeResult {
         audio_path,
-        boundaries_ms,
-        total_ms: running_ms,
+        boundaries,
+        timebase_hz,
         worker_count,
     })
+}
+
+fn chunk_length(
+    path: &Path,
+    format: OutputFormat,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+) -> Result<u64, String> {
+    match format {
+        // FFmpeg's native AAC encoder writes one AAC-LC frame of 1024 samples
+        // per ADTS packet. Duration estimates for raw ADTS depend on bitrate.
+        OutputFormat::M4b | OutputFormat::M4a => {
+            count_audio_packets(path, cancel, abort).map(|packets| packets * 1024)
+        }
+        OutputFormat::Mp3 => {
+            let probe = probe_file(path, cancel)?;
+            let milliseconds = (probe.estimated_seconds() * 1_000.0).round() as u64;
+            Ok(milliseconds.max(1))
+        }
+    }
 }
 
 fn encode_one_chunk(
@@ -342,7 +364,7 @@ fn encode_one_chunk(
 
     match format {
         OutputFormat::M4b | OutputFormat::M4a => {
-            command.args(["-c:a", "aac"]);
+            command.args(["-c:a", "aac", "-profile:a", "aac_low"]);
             if settings.fast_mode {
                 command.args(["-aac_coder", "fast"]);
             }

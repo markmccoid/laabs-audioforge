@@ -15,6 +15,13 @@ test("resolves case-insensitive tokens under a Windows destination", () => {
     }),
     "C:\\Audiobooks\\Jane Austen\\Jane Austen-Pride & Prejudice.m4b",
   );
+  assert.equal(
+    resolveNamingPattern("D:/samplebooks", "{author}/{author}-{title}", {
+      author: "Stephen King",
+      title: "'Salem's Lot",
+    }),
+    "D:/samplebooks/Stephen King/Stephen King-'Salem's Lot.m4b",
+  );
 });
 
 test("adds an extension once and keeps POSIX destinations usable", () => {
@@ -25,6 +32,7 @@ test("adds an extension once and keeps POSIX destinations usable", () => {
     }),
     "/books/A title.MP3",
   );
+  assert.equal(resolveNamingPattern("/", "{title}", { title: "Book" }), "/Book.m4b");
 });
 
 test("supports the established ext alias without allowing it to escape", () => {

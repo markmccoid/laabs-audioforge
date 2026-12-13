@@ -31,6 +31,7 @@ pub(crate) struct MediaStream {
     pub sample_rate: Option<String>,
     pub bit_rate: Option<String>,
     pub duration: Option<String>,
+    pub nb_read_packets: Option<String>,
     #[serde(default)]
     pub disposition: Disposition,
 }
@@ -68,6 +69,14 @@ impl Probe {
         .filter_map(|value| value.parse::<f64>().ok())
         .find(|value| value.is_finite() && *value > 0.0)
         .unwrap_or(1.0)
+    }
+
+    pub(crate) fn audio_duration_seconds(&self) -> Option<f64> {
+        self.audio
+            .duration
+            .as_deref()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
     }
 
     pub(crate) fn sample_rate_hz(&self) -> Option<u32> {
@@ -145,9 +154,31 @@ fn parse_positive_u64(value: Option<&str>) -> Option<u64> {
 }
 
 pub(crate) fn probe_file(input: &Path, cancel: &AtomicBool) -> Result<Probe, String> {
+    run_probe(input, cancel, &AtomicBool::new(false), false)
+}
+
+pub(crate) fn count_audio_packets(
+    input: &Path,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+) -> Result<u64, String> {
+    let probe = run_probe(input, cancel, abort, true)?;
+    parse_positive_u64(probe.audio.nb_read_packets.as_deref())
+        .ok_or_else(|| "Could not count encoded audio packets.".into())
+}
+
+fn run_probe(
+    input: &Path,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+    count_packets: bool,
+) -> Result<Probe, String> {
     let file_size = fs::metadata(input).map(|meta| meta.len()).unwrap_or(0);
     let mut data = tempfile::tempfile().map_err(workspace_error)?;
     let mut command = process::command("ffprobe");
+    if count_packets {
+        command.args(["-count_packets", "-select_streams", "a:0"]);
+    }
     command
         .args([
             "-v",
@@ -155,14 +186,14 @@ pub(crate) fn probe_file(input: &Path, cancel: &AtomicBool) -> Result<Probe, Str
             "-protocol_whitelist",
             "file,pipe",
             "-show_entries",
-            "stream=index,codec_type,codec_name,profile,codec_tag_string,channels,channel_layout,sample_rate,bit_rate,duration:stream_disposition=attached_pic:format=duration,bit_rate,size:chapter=start_time,end_time:chapter_tags=title",
+            "stream=index,codec_type,codec_name,profile,codec_tag_string,channels,channel_layout,sample_rate,bit_rate,duration,nb_read_packets:stream_disposition=attached_pic:format=duration,bit_rate,size:chapter=start_time,end_time:chapter_tags",
             "-of",
             "json",
             "-i",
         ])
         .arg(input)
         .stdout(Stdio::from(data.try_clone().map_err(workspace_error)?));
-    process::run(&mut command, cancel, |_| {})?;
+    process::run_with_abort(&mut command, cancel, abort, |_| {})?;
     data.seek(SeekFrom::Start(0)).map_err(workspace_error)?;
     let mut result: ProbeResult = serde_json::from_reader(data)
         .map_err(|error| format!("Could not read audio stream information: {error}"))?;
@@ -283,6 +314,7 @@ mod tests {
                 sample_rate: Some("44100".into()),
                 bit_rate: stream_bps.map(str::to_owned),
                 duration: duration.map(str::to_owned),
+                nb_read_packets: None,
                 disposition: Disposition::default(),
             },
             cover: None,

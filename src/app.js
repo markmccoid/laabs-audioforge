@@ -170,8 +170,7 @@ let group = "All books",
   filter = "All statuses",
   page = 0,
   grid = true;
-let trackPage = 0,
-  sourceQuery = "",
+let sourceQuery = "",
   sourceLimit = 40,
   loading = "";
 let unassignedDocuments = [];
@@ -235,7 +234,7 @@ function newBook(
     author: "",
     files,
     folder,
-    chapter: detected,
+    chapter: detected === "Disc folders" ? "One per file" : detected,
     detected,
     group: "Unassigned",
     on: true,
@@ -243,14 +242,14 @@ function newBook(
   };
 }
 
-function output(b, override = "") {
+function output(b, override = "", files) {
   const s = settings(b);
   const mode = engineMode(s.mode);
   if (mode === "update-in-place") return b.files[0] || "";
   if (typeof override === "string" && override) s.destination = override;
   const folder = s.destination === SOURCE_FOLDER ? b.folder : s.destination;
   if (!folder) return "";
-  if (mode === "pass-through") s.format = passThroughOutputFormat(b.files);
+  if (mode === "pass-through") s.format = passThroughOutputFormat(files ?? chapterSelection(b).files);
   return resolveNamingPattern(folder, s.pattern, namingTokens(b, s));
 }
 
@@ -277,16 +276,6 @@ function passThroughIssue(files) {
 
 function displayChapter(chapter) {
   return chapter === "Disc folders" ? "Per file with disc names" : chapter;
-}
-
-function chapterNames(b) {
-  if (b.chapter === "Embedded") return [];
-  return b.files.map((file) => {
-    const track = stem(file);
-    if (b.chapter !== "Disc folders") return track;
-    const parts = relativePath(file, b.folder).split(/[\\/]/).slice(0, -1);
-    return [...parts, track].join(" · ");
-  });
 }
 
 function status(b) {
@@ -495,7 +484,7 @@ function results() {
         const picker = `<input type="checkbox" aria-label="Select ${escapeText(b.title)}" data-pick="${b.id}" ${selected.has(b.id) ? "checked" : ""}>`;
         const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b><em>${escapeText(settings(b).author || "Unknown author")}</em></span></button>`;
         const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
-        const chapters = `<button class="chap" data-do="options:${b.id}" title="${escapeText(displayChapter(b.chapter))}">${escapeText(grid ? displayChapter(b.chapter) : b.chapter)}</button>`;
+        const chapters = `<button class="chap" data-do="chapters:${b.id}" title="${escapeText(displayChapter(chapterSource(b)))}">${escapeText(grid ? displayChapter(chapterSource(b)) : chapterSource(b))}</button>`;
         const badge =
           state === "LAABS"
             ? button("history:" + b.id, "LAABS ✓", "", "badge prior")
@@ -523,23 +512,14 @@ function editor() {
   const resolvedMode = engineMode(s.mode);
   const modeLabel = s.mode || "Convert";
   const strategyLabel = resolvedMode === "convert" ? s.strategy || "Auto" : "";
-  const passThroughFormat = passThroughOutputFormat(b.files);
+  const selection = chapterSelection(b);
+  const passThroughFormat = passThroughOutputFormat(selection.files);
   const passThroughProblem =
-    resolvedMode === "pass-through" ? passThroughIssue(b.files) : "";
-  const tracks = b.files.slice(trackPage * 30, trackPage * 30 + 30);
+    resolvedMode === "pass-through" ? passThroughIssue(selection.files) : "";
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(b.files.length, "source file")}</h2><p>${escapeText(displayChapter(b.chapter))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
-    <div class="summary"><h2>File order</h2>${button("options:" + b.id, "Metadata & chapters", "edit")}</div>
-    ${tracks
-      .map((file, j) => {
-        const i = trackPage * 30 + j;
-        return `<div class="track"><small>${String(i + 1).padStart(2, "0")}</small>${icon("logo")}<span title="${escapeText(file)}">${escapeText(relativePath(file, b.folder))}</span>
-        ${i ? '<button type="button" data-do="up:' + i + '" aria-label="Move ' + escapeText(basename(file)) + ' up">↑</button>' : ""}
-        ${i < b.files.length - 1 ? '<button type="button" data-do="down:' + i + '" aria-label="Move ' + escapeText(basename(file)) + ' down">↓</button>' : ""}</div>`;
-      })
-      .join("")}
-    <footer>${trackPage ? button("earlier", "Previous") : ""}${(trackPage + 1) * 30 < b.files.length ? button("later", "Next") : ""}</footer></section>
-    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags and artwork on the original source file.</p>`}${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
+    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(selection.files.length, "source file")}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
+    ${chapterOverview(b, selection.names)}</section>
+    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
 }
 
 function sourceRows() {
@@ -750,20 +730,6 @@ function settingsForm(type, b, bookshelf) {
       field("seriesTitle", "Series title", b.seriesTitle ?? "") +
       field("seriesPart", "Series part / book #", b.seriesPart ?? "") +
       field("description", "Description", b.description ?? "") +
-      '<label>Chapter source<select name="chapter">' +
-      [
-        "One per file",
-        ...(b.detected === "Disc folders" ? ["Disc folders"] : []),
-        ...(b.tags?.chapterCount || b.chapter === "Embedded"
-          ? ["Embedded"]
-          : []),
-      ]
-        .map(
-          (mode) =>
-            `<option value="${mode}" ${mode === b.chapter ? "selected" : ""}>${displayChapter(mode)}</option>`,
-        )
-        .join("") +
-      "</select></label>" +
       (b.id !== -1
         ? select("group", "Bookshelf", groupNames(), b.group) +
           check("on", "Include in conversion", b.on)
@@ -941,7 +907,6 @@ function settingsForm(type, b, bookshelf) {
           if (val) b[key] = val;
           else delete b[key];
         }
-        b.chapter = data.chapter;
         if (data.group) {
           b.group = data.group;
           b.on = Boolean(data.on);
@@ -1071,7 +1036,6 @@ async function action(key, arg, element) {
       reviewing = null;
       view = key;
       editing = null;
-      trackPage = 0;
       if (key === "library" || key === "book") {
         render();
         await refreshExisting();
@@ -1101,7 +1065,6 @@ async function action(key, arg, element) {
     case "edit":
       editing = b;
       view = "book";
-      trackPage = 0;
       break;
     case "open":
     case "files":
@@ -1140,6 +1103,10 @@ async function action(key, arg, element) {
       return action("edit", arg);
     case "cover":
       openCoverPicker(b);
+      return;
+    case "chapters":
+      await scheduleRead(b, true);
+      editChapters(b);
       return;
     case "options":
       await scheduleRead(b, true);
@@ -1213,26 +1180,6 @@ async function action(key, arg, element) {
     case "next":
       page++;
       break;
-    case "earlier":
-      trackPage--;
-      render();
-      return;
-    case "later":
-      trackPage++;
-      render();
-      return;
-    case "up":
-    case "down": {
-      const files = current().files;
-      const target = i + (key === "up" ? -1 : 1);
-      [files[i], files[target]] = [files[target], files[i]];
-      current().customOrder = true;
-      trackPage = Math.floor(target / 30);
-      render();
-      document.querySelector('[data-do="' + key + ":" + target + '"]')?.focus();
-      if (editing) await saveLibrary();
-      return;
-    }
     case "pickpage":
       for (const input of document.querySelectorAll("[data-pick]"))
         selected.add(Number(input.dataset.pick));

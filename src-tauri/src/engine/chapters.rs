@@ -1,5 +1,5 @@
 use super::{Conversion, Probe};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -24,11 +24,22 @@ struct ChapterTags {
     title: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct SourceChapter {
     pub start_seconds: f64,
     pub end_seconds: f64,
     pub title: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedTitle {
+    file_index: usize,
+    chapter_index: usize,
+    start_seconds: f64,
+    end_seconds: f64,
+    title: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +98,11 @@ pub(crate) fn prepare(
     inputs: &[PathBuf],
     sources: &[Probe],
 ) -> Result<Plan, String> {
+    if !request.embedded_titles.is_empty()
+        && (request.chapter_plan.is_some() || !request.chapters.is_empty())
+    {
+        return Err("Choose either embedded chapters or a file chapter plan.".into());
+    }
     if let Some(groups) = &request.chapter_plan {
         return prepare_groups(groups, inputs);
     }
@@ -115,14 +131,35 @@ pub(crate) fn prepare(
         .enumerate()
         .map(|(index, input)| file_stem_title(input, index))
         .collect();
-    let source_chapters = sources
+    let mut source_chapters: Vec<_> = sources
         .iter()
         .map(|source| source.chapters.clone())
         .collect();
+    apply_embedded_titles(&mut source_chapters, &request.embedded_titles)?;
     Ok(Plan::Embedded {
         fallback_titles,
         sources: source_chapters,
     })
+}
+
+pub(crate) fn apply_embedded_titles(
+    sources: &mut [Vec<SourceChapter>],
+    titles: &[EmbeddedTitle],
+) -> Result<(), String> {
+    for edit in titles {
+        let chapter = sources
+            .get_mut(edit.file_index)
+            .and_then(|chapters| chapters.get_mut(edit.chapter_index))
+            .filter(|chapter| {
+                chapter.start_seconds == edit.start_seconds
+                    && chapter.end_seconds == edit.end_seconds
+            })
+            .ok_or("The embedded chapters changed. Reopen the book to review their names.")?;
+        if !edit.title.trim().is_empty() {
+            chapter.title.clone_from(&edit.title);
+        }
+    }
+    Ok(())
 }
 
 fn prepare_groups(groups: &[Group], inputs: &[PathBuf]) -> Result<Plan, String> {
@@ -183,9 +220,7 @@ pub(crate) fn timeline(
             if boundaries.len() != fallback_titles.len() + 1 {
                 return Err("Internal error: chapter boundary count mismatch.".into());
             }
-            for (index, (title, embedded)) in
-                fallback_titles.into_iter().zip(sources).enumerate()
-            {
+            for (index, (title, embedded)) in fallback_titles.into_iter().zip(sources).enumerate() {
                 let start = boundaries[index];
                 let end = boundaries[index + 1];
                 append_embedded(&mut chapters, &embedded, &title, start, end, timebase_hz);

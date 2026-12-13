@@ -1,3 +1,4 @@
+use crate::engine::chapters::{self, EmbeddedChapter, SourceChapter};
 use crate::engine::process::command;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,18 @@ pub struct BookMetadata {
     year: String,
     duration: f64,
     chapter_count: usize,
+    audio_files: Vec<AudioFileDetails>,
     cover: Option<String>,
     cover_source: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioFileDetails {
+    file: String,
+    created_at: Option<u64>,
+    modified_at: Option<u64>,
+    chapters: Vec<SourceChapter>,
 }
 
 #[derive(Deserialize)]
@@ -27,7 +38,7 @@ struct Probe {
     #[serde(default)]
     streams: Vec<Stream>,
     #[serde(default)]
-    chapters: Vec<serde::de::IgnoredAny>,
+    chapters: Vec<EmbeddedChapter>,
 }
 
 #[derive(Default, Deserialize)]
@@ -107,7 +118,15 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
         .filter_map(|duration| duration.parse::<f64>().ok())
         .find(|duration| duration.is_finite() && *duration > 0.0)
         .unwrap_or_default();
-        metadata.chapter_count += probe.chapters.len();
+        let chapters = chapters::normalize(probe.chapters);
+        metadata.chapter_count += chapters.len();
+        let stat = fs::metadata(&path).ok();
+        metadata.audio_files.push(AudioFileDetails {
+            file: file.clone(),
+            created_at: stat.as_ref().and_then(|stat| timestamp_ms(stat.created())),
+            modified_at: stat.as_ref().and_then(|stat| timestamp_ms(stat.modified())),
+            chapters,
+        });
         if metadata.cover.is_none() {
             metadata.cover = probe
                 .streams
@@ -142,6 +161,15 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
     Ok(metadata)
 }
 
+fn timestamp_ms(time: std::io::Result<std::time::SystemTime>) -> Option<u64> {
+    time.ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()
+}
+
 fn fill_tag(target: &mut String, tags: &[&BTreeMap<String, String>], names: &[&str]) {
     if !target.is_empty() {
         return;
@@ -164,7 +192,7 @@ fn probe(path: &Path) -> Result<Probe, String> {
             "-v",
             "error",
             "-show_entries",
-            "stream=index,codec_type,duration:stream_disposition=attached_pic:stream_tags:format=duration:format_tags:chapter=id",
+            "stream=index,codec_type,duration:stream_disposition=attached_pic:stream_tags:format=duration:format_tags:chapter=start_time,end_time:chapter_tags",
             "-of",
             "json",
             "-protocol_whitelist",

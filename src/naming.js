@@ -74,12 +74,12 @@
   function namingTokens(book = {}, settings = {}) {
     const tags = book.tags || {};
     const value = (name, fallback = "") =>
-      settings[name] || book[name] || tags[name] || fallback;
+      String(settings[name] ?? book[name] ?? tags[name] ?? fallback).trim();
     return {
       author: value("author"),
-      title: value("title", book.originalTitle || "Audiobook"),
-      series: value("series", value("seriesTitle")),
-      seriespart: value("seriespart", value("seriesPart")),
+      title: value("title") || book.originalTitle || "Audiobook",
+      series: value("series") || value("seriesTitle"),
+      seriespart: value("seriespart") || value("seriesPart"),
       narrator: value("narrator"),
       year: value("year"),
       genre: value("genre"),
@@ -110,7 +110,7 @@
       const safe = pathPart(expanded, "");
       if (safe) segments.push(safe);
     }
-    if (!segments.length) segments.push("Audiobook");
+    if (!segments.length) segments.push(pathPart(tokenValue(tokens, "title"), "Audiobook"));
 
     const extension = safeExtension(
       tokenValue(tokens, "ext") || tokenValue(tokens, "format"),
@@ -119,15 +119,16 @@
     if (extension && !segments[final].toLowerCase().endsWith(`.${extension}`))
       segments[final] += `.${extension}`;
 
-    const base = String(folder ?? "").replace(/[\\/]+$/, "");
-    const separator = /\\|^[a-z]:/i.test(base) ? "\\" : "/";
+    const destination = String(folder ?? "").trim();
+    const separator = destination.includes("\\") ? "\\" : "/";
+    const base = destination.replace(/[\\/]+$/, "").replace(/[\\/]/g, separator);
     const relative = segments.join(separator);
-    return base ? `${base}${separator}${relative}` : relative;
+    return destination ? `${base}${separator}${relative}` : relative;
   }
 
   function namingField(value, app) {
     const current = value ?? (app ? "{author}/{title}" : "");
-    return `<div class="naming-field"><label>File naming<input name="pattern" value="${escapeHtml(current)}" spellcheck="false" autocomplete="off" aria-describedby="namingPreview"></label><div class="naming-tools"><button type="button" class="naming-help-button" data-naming-help aria-haspopup="dialog">Available tokens</button><output id="namingPreview" data-naming-preview aria-live="polite"></output></div></div>`;
+    return `<div class="naming-field"><label>File name and folder template<input name="pattern" value="${escapeHtml(current)}" placeholder="{author}/{author}-{title}" spellcheck="false" autocomplete="off" aria-describedby="namingPreview"></label><div class="naming-tools"><button type="button" class="naming-help-button" data-naming-help aria-haspopup="dialog">Available tokens</button><output id="namingPreview" data-naming-preview aria-live="polite"></output></div></div>`;
   }
 
   function bindNamingField(form, app, book, inherited = {}) {
@@ -145,53 +146,27 @@
         : selected;
     };
     const inputValue = (name) => form.elements[name]?.value.trim() || "";
-    const previewBook = () => {
-      const next = { ...sampleBook, tags: { ...(sampleBook.tags || {}) } };
-      for (const name of [
-        "title",
-        "author",
-        "narrator",
-        "year",
-        "genre",
-        "seriesTitle",
-        "seriesPart",
-      ]) {
-        const value = inputValue(name);
-        if (value) next[name] = value;
-      }
-      return next;
-    };
     const previewSettings = (format) => {
-      const next = { ...inherited, format };
-      for (const name of [
-        "title",
-        "author",
-        "narrator",
-        "year",
-        "genre",
-        "seriesTitle",
-        "seriesPart",
-      ]) {
-        const value = inputValue(name);
-        if (value) next[name] = value;
-      }
+      const next = { format };
+      for (const name of ["author", "genre"])
+        next[name] = inputValue(name) || (!app && inherited[name]) ||
+          sampleBook[name] || sampleBook.tags?.[name] || "";
+      for (const name of ["title", "narrator", "year", "seriesTitle", "seriesPart"])
+        if (form.elements[name]) next[name] = inputValue(name);
       return next;
     };
 
     const update = () => {
       const pattern = input.value.trim() || inherited.pattern || "{author}/{title}";
       const mode = resolvedChoice("mode", "Convert");
-      const previewSource = previewBook();
-      const format =
-        mode === "Pass-through" && previewSource.files?.length
-          ? previewSource.files.every((file) => /\.mp3$/i.test(file))
-            ? "MP3"
-            : "M4B"
-          : resolvedChoice("format", "M4B");
+      const files = book && mode === "Pass-through" ? chapterSelection(book).files : [];
+      const format = files.length
+        ? passThroughOutputFormat(files)
+        : resolvedChoice("format", "M4B");
       const selectedDestination = resolvedChoice("destination");
       const destination =
         form.elements.source?.checked || selectedDestination === "Source folder"
-          ? previewSource.folder || ""
+          ? sampleBook.folder || ""
           : selectedDestination;
       try {
         if (mode === "Update in place") {
@@ -200,7 +175,7 @@
           input.removeAttribute("aria-invalid");
           return;
         }
-        const tokens = namingTokens(previewSource, previewSettings(format));
+        const tokens = namingTokens(sampleBook, previewSettings(format));
         const fullPath = resolveNamingPattern(destination, pattern, tokens);
         if (preview)
           preview.textContent = destination

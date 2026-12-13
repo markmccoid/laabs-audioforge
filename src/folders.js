@@ -203,34 +203,31 @@ function bindFolderPicker(form, { app = false, inherited = "" } = {}) {
     typeof inherited === "string" ? inherited : inherited?.destination || "";
   let nextIndex = rows?.children.length || 0;
   let browsing = false;
+  let preferredRow = select.selectedOptions[0]?.dataset.folderIndex;
 
   function updateTitle() {
     select.title = select.selectedOptions[0]?.title || "";
   }
 
-  function syncOptions(
-    activeIndex = select.selectedOptions[0]?.dataset.folderIndex,
-  ) {
+  function syncOptions(activeIndex = preferredRow) {
+    preferredRow = activeIndex;
     const fallback = select.options[0].cloneNode(true);
     select.replaceChildren(fallback);
     for (const folder of folderFormRows(form)) {
       const selected = String(folder.index) === activeIndex;
-      if (!isAbsoluteOutputFolder(folder.path) && !selected) continue;
-      const usablePath = isAbsoluteOutputFolder(folder.path) ? folder.path : "";
+      if (!isAbsoluteOutputFolder(folder.path)) continue;
       select.insertAdjacentHTML(
         "beforeend",
         folderPickerOption(
           {
             ...folder,
-            path: usablePath,
-            name:
-              folder.name || (usablePath ? basename(usablePath) : "New folder"),
+            name: folder.name || basename(folder.path),
           },
           selected,
         ),
       );
     }
-    updateTitle();
+    select.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   async function browse(button, initial, onChoose) {
@@ -251,7 +248,10 @@ function bindFolderPicker(form, { app = false, inherited = "" } = {}) {
     }
   }
 
-  select.addEventListener("change", updateTitle);
+  select.addEventListener("change", (event) => {
+    if (event.isTrusted) preferredRow = select.selectedOptions[0]?.dataset.folderIndex;
+    updateTitle();
+  });
   if (!app) {
     const browseButton = picker.querySelector("[data-folder-browse]");
     browseButton.addEventListener("click", () =>
@@ -280,7 +280,10 @@ function bindFolderPicker(form, { app = false, inherited = "" } = {}) {
 
   picker.addEventListener("input", ({ target }) => {
     if (target.matches("[data-folder-path]")) target.title = target.value;
-    if (target.matches("[data-folder-name], [data-folder-path]")) syncOptions();
+    if (target.matches("[data-folder-name], [data-folder-path]")) {
+      const row = target.closest("[data-folder-row]");
+      syncOptions(preferredRow ?? (target.matches("[data-folder-path]") ? row.dataset.folderRow : undefined));
+    }
   });
   picker.addEventListener("click", (event) => {
     const button = event.target.closest("button");
@@ -301,6 +304,7 @@ function bindFolderPicker(form, { app = false, inherited = "" } = {}) {
         row.previousElementSibling?.querySelector("[data-folder-name]") ||
         picker.querySelector("[data-folder-add]");
       row.remove();
+      if (row.dataset.folderRow === preferredRow) preferredRow = undefined;
       syncOptions();
       focus.focus();
     }
@@ -312,7 +316,7 @@ function bindFolderPicker(form, { app = false, inherited = "" } = {}) {
         pathInput.title = path;
         if (!nameInput.value.trim())
           nameInput.value = folderDisplayName(path, folderFormRows(form));
-        syncOptions();
+        syncOptions(preferredRow ?? row.dataset.folderRow);
       });
     }
   });

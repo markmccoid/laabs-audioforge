@@ -47,6 +47,8 @@ pub enum Strategy {
 #[serde(rename_all = "camelCase")]
 pub struct Conversion {
     pub files: Vec<String>,
+    #[serde(default)]
+    pub excluded_files: Vec<String>,
     pub output: String,
     pub title: String,
     pub author: String,
@@ -80,6 +82,8 @@ pub struct Conversion {
     #[serde(default)]
     pub chapter_plan: Option<Vec<chapters::Group>>,
     #[serde(default)]
+    pub embedded_titles: Vec<chapters::EmbeddedTitle>,
+    #[serde(default)]
     pub companions: Vec<String>,
     #[serde(default)]
     pub cover_path: Option<String>,
@@ -95,6 +99,7 @@ impl Default for Conversion {
     fn default() -> Self {
         Self {
             files: Vec::new(),
+            excluded_files: Vec::new(),
             output: String::new(),
             title: String::new(),
             author: String::new(),
@@ -113,6 +118,7 @@ impl Default for Conversion {
             worker_limit: turbo::WorkerLimit::Auto,
             chapters: Vec::new(),
             chapter_plan: None,
+            embedded_titles: Vec::new(),
             companions: Vec::new(),
             cover_path: None,
             overwrite_existing: false,
@@ -311,6 +317,17 @@ pub fn convert(
     }
 
     let output = absolute_path(&request.output)?;
+    let excluded = request
+        .excluded_files
+        .iter()
+        .map(|file| absolute_path(file))
+        .collect::<Result<Vec<_>, _>>()?;
+    if excluded.iter().any(|file| same_path(file, &output)) {
+        return Err(
+            "The output file cannot overwrite an excluded source file. Choose another output path."
+                .into(),
+        );
+    }
     let format = OutputFormat::from_path(&output, request.mode)?;
     let parent = output.parent().ok_or("Choose an output folder.")?;
     if !request.overwrite_existing {
@@ -418,6 +435,7 @@ pub fn convert(
     };
 
     let staged = tempfile::NamedTempFile::new_in(workspace.path()).map_err(workspace_error)?;
+    let mut expected_audio_seconds = None;
     if use_passthrough {
         passthrough::run(
             &request,
@@ -459,9 +477,18 @@ pub fn convert(
                         cancel,
                         &update_progress,
                     )?;
-                    let list = chapters::timeline(plan, &encoded.boundaries_ms, 1_000)?;
-                    let total_us = (encoded.total_ms.max(1) as f64) * 1_000.0;
-                    (encoded.audio_path, list, 1_000u32, total_us)
+                    let list = chapters::timeline(plan, &encoded.boundaries, encoded.timebase_hz)?;
+                    let total_ticks = encoded.boundaries.last().copied().unwrap_or(0);
+                    let seconds = total_ticks as f64 / f64::from(encoded.timebase_hz);
+                    if matches!(format, OutputFormat::M4b | OutputFormat::M4a) {
+                        expected_audio_seconds = Some(seconds);
+                    }
+                    (
+                        encoded.audio_path,
+                        list,
+                        encoded.timebase_hz,
+                        seconds * 1_000_000.0,
+                    )
                 }
                 turbo::TurboPlan::FallbackToBalanced => {
                     let encoded = balanced::encode_streaming(
@@ -523,6 +550,11 @@ pub fn convert(
     if request.clear_keyword_tags && matches!(format, OutputFormat::M4b | OutputFormat::M4a) {
         tags::clear_mp4_keyword_tags(staged.path())?;
     }
+    if matches!(format, OutputFormat::M4b | OutputFormat::M4a)
+        && (inputs.len() > 1 || expected_audio_seconds.is_some())
+    {
+        validate_output_timeline(staged.path(), expected_audio_seconds, cancel)?;
+    }
     let staged_companions = companions::stage(companion_files, workspace.path(), cancel)?;
     process::check_canceled(cancel)?;
     fs::create_dir_all(parent).map_err(|error| {
@@ -553,6 +585,7 @@ pub fn convert(
 
     if request.write_marker {
         let source_folder = request.source_folder.as_deref().map(Path::new);
+        inputs.extend(excluded);
         let _ = markers::write_conversion_marker(
             &inputs,
             source_folder,
@@ -657,6 +690,38 @@ fn occupied_output(output: &Path) -> String {
         "An item already exists at '{}'. Choose another output file.",
         output.display()
     )
+}
+
+fn validate_output_timeline(
+    path: &Path,
+    expected_audio_seconds: Option<f64>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    // Allow for codec priming, muxer rounding, and differences in time bases.
+    const TIMELINE_TOLERANCE_SECONDS: f64 = 0.25;
+
+    let output = probe::probe_file(path, cancel)?;
+    let audio_seconds = output
+        .audio_duration_seconds()
+        .ok_or("Could not verify the output audio duration.")?;
+    if let Some(expected) = expected_audio_seconds {
+        if (audio_seconds - expected).abs() > TIMELINE_TOLERANCE_SECONDS {
+            return Err(format!(
+                "The output contains {audio_seconds:.3} seconds of audio; the encoded segments total {expected:.3} seconds."
+            ));
+        }
+    }
+    if let Some(chapter) = output
+        .chapters
+        .iter()
+        .find(|chapter| chapter.end_seconds > audio_seconds + TIMELINE_TOLERANCE_SECONDS)
+    {
+        return Err(format!(
+            "Chapter '{}' ends at {:.3} seconds, past the audio duration of {audio_seconds:.3} seconds.",
+            chapter.title, chapter.end_seconds
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn workspace_error(error: io::Error) -> String {

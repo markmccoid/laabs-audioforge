@@ -1,0 +1,125 @@
+#panel:has(.chapter-editor) {
+  width: min(730px, 94vw);
+}
+
+.chapter-editor {
+  display: grid;
+  gap: 12px;
+}
+
+.chapter-editor [hidden] {
+  display: none;
+}
+
+.chapter-editor input[type="checkbox"] {
+  width: auto;
+}
+
+.chapter-tools {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chapter-tools label {
+  flex: 1 1 125px;
+}
+
+.chapter-tools [role="status"] {
+  margin-inline-end: auto;
+}
+
+.chapter-list {
+  display: grid;
+  gap: 8px;
+}
+
+.chapter-row {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.chapter-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chapter-row-head [data-chapter-title] {
+  flex: 1 1 165px;
+  min-width: 0;
+}
+
+.chapter-handle {
+  padding: 6px;
+  cursor: grab;
+  color: var(--sub);
+  user-select: none;
+  touch-action: none;
+}
+
+.chapter-dragging,
+.chapter-dragging .chapter-handle {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.chapter-row[data-chapter-drop] {
+  position: relative;
+}
+
+.chapter-row[data-chapter-drop]::after {
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--accent);
+  content: "";
+  pointer-events: none;
+}
+
+.chapter-row[data-chapter-drop="before"]::after {
+  top: -5px;
+}
+
+.chapter-row[data-chapter-drop="after"]::after {
+  bottom: -5px;
+}
+
+.chapter-context-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  color: var(--color);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px #0003;
+}
+
+.chapter-row ul,
+.chapter-preview {
+  margin: 8px 0;
+  padding-inline-start: 24px;
+}
+
+.chapter-row li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.chapter-row li span,
+.chapter-preview,
+.chapter-filename {
+  overflow-wrap: anywhere;
+}
+
+.chapter-filename,
+.chapter-more {
+  color: var(--sub);
+}

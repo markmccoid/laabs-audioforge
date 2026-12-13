@@ -64,9 +64,9 @@ async function inspectSource(book) {
       }),
     );
   }
-  const { cover, ...tags } = await invoke("inspect_book", {
-    files: book.files,
-  });
+  const removed = removedChapterFiles(book);
+  const files = book.files.filter((file) => !removed.has(pathKey(file)));
+  const { cover, ...tags } = await invoke("inspect_book", { files });
   if (cover) {
     if (thumbnails.size >= 80)
       thumbnails.delete(thumbnails.keys().next().value);
@@ -75,13 +75,11 @@ async function inspectSource(book) {
   if (!book.editedTitle)
     book.title = tags.title || book.originalTitle || book.title;
   book.tags = tags;
-  if (
-    book.files.length === 1 &&
-    book.detected === "Embedded" &&
-    !tags.chapterCount
-  ) {
-    book.detected = "One per file";
-    book.chapter = book.detected;
+  if (book.files.length === 1) {
+    const detected = tags.chapterCount ? "Embedded" : "One per file";
+    if (!book.chapterSourceChosen && book.chapter === book.detected)
+      book.chapter = detected;
+    book.detected = detected;
   }
   inspected.add(book);
   if (book.coverPath && !customArt.has(book)) {

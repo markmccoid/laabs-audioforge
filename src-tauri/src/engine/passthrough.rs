@@ -141,7 +141,11 @@ pub(crate) fn run(
     let total_seconds: f64 = sources.iter().map(Probe::estimated_seconds).sum();
     let total_us = (total_seconds.max(0.001) * 1_000_000.0).max(1.0);
 
-    if inputs.len() == 1 && request.chapters.is_empty() && request.chapter_plan.is_none() {
+    if inputs.len() == 1
+        && request.chapters.is_empty()
+        && request.chapter_plan.is_none()
+        && request.embedded_titles.is_empty()
+    {
         // Single-file fast path: preserve existing embedded chapters directly (-map_chapters 0).
         let source = &sources[0];
         let mut command = process::command("ffmpeg");

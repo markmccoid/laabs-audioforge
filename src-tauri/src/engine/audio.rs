@@ -542,6 +542,7 @@ mod tests {
                 sample_rate: sample_rate.map(|sr| sr.to_string()),
                 bit_rate: kbps.map(|k| (k * 1_000).to_string()),
                 duration: Some("600".into()),
+                nb_read_packets: None,
                 disposition: Disposition::default(),
             },
             cover: None,

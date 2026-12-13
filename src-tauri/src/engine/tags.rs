@@ -1,4 +1,4 @@
-use super::{process, workspace_error, Conversion};
+use super::{chapters, probe, process, workspace_error, Conversion};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::{MimeType, Picture, PictureType};
@@ -48,6 +48,15 @@ pub(crate) fn update_in_place(
         Some(path) => Some(load_normalized_cover(Path::new(path), workspace, cancel)?),
         None => None,
     };
+    let edited_chapters = if request.embedded_titles.is_empty() {
+        None
+    } else {
+        let original = probe::probe_file(source, cancel)?;
+        let mut embedded = [original.chapters];
+        chapters::apply_embedded_titles(&mut embedded, &request.embedded_titles)?;
+        let [chapters] = embedded;
+        Some(chapters)
+    };
 
     let parent = source
         .parent()
@@ -66,14 +75,28 @@ pub(crate) fn update_in_place(
     process::check_canceled(cancel)?;
 
     match ext.as_str() {
-        "m4b" | "m4a" => apply_mp4_tags(
-            staged.path(),
-            request,
-            ext == "m4b",
-            cover_image.as_ref(),
-        )?,
+        "m4b" | "m4a" => {
+            apply_mp4_tags(staged.path(), request, ext == "m4b", cover_image.as_ref())?
+        }
         "mp3" => apply_mp3_tags(staged.path(), request, cover_image.as_ref())?,
         _ => unreachable!(),
+    }
+
+    if let Some(embedded) = edited_chapters {
+        let renamed = tempfile::Builder::new()
+            .prefix(".audioforge-chapters-")
+            .suffix(&format!(".{ext}"))
+            .tempfile_in(parent)
+            .map_err(workspace_error)?;
+        rewrite_chapter_titles(
+            staged.path(),
+            renamed.path(),
+            &embedded,
+            &ext,
+            workspace,
+            cancel,
+        )?;
+        staged = renamed;
     }
 
     process::check_canceled(cancel)?;
@@ -84,6 +107,81 @@ pub(crate) fn update_in_place(
             failure.error
         )
     })?;
+    Ok(())
+}
+
+fn rewrite_chapter_titles(
+    input: &Path,
+    output: &Path,
+    embedded: &[chapters::SourceChapter],
+    ext: &str,
+    workspace: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    const TICKS: u32 = 1_000_000;
+    let ticks = |seconds: f64| (seconds * f64::from(TICKS)).round() as u64;
+    let timeline: Vec<_> = embedded
+        .iter()
+        .map(|chapter| chapters::Chapter {
+            start: ticks(chapter.start_seconds),
+            end: ticks(chapter.end_seconds),
+            title: chapter.title.clone(),
+        })
+        .collect();
+    let metadata = workspace.join("renamed-chapters.ffmeta");
+    fs::write(&metadata, chapters::metadata(&timeline, TICKS)).map_err(workspace_error)?;
+    let mut command = process::command("ffmpeg");
+    command
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-y",
+            "-xerror",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(input)
+        .args(["-f", "ffmetadata", "-i"])
+        .arg(metadata)
+        // FFmpeg regenerates the MP4 chapter data track from the replacement chapters.
+        .args([
+            "-map",
+            "0",
+            "-map",
+            "-0:d?",
+            "-map_metadata",
+            "0",
+            "-map_chapters",
+            "1",
+            "-c",
+            "copy",
+        ]);
+    match ext {
+        "mp3" => command.args(["-id3v2_version", "3", "-f", "mp3"]),
+        "m4b" => command.args([
+            "-metadata",
+            "media_type=2",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "ipod",
+        ]),
+        _ => command.args(["-movflags", "+faststart", "-f", "mp4"]),
+    };
+    command.arg(output).stdout(Stdio::null());
+    process::run(&mut command, cancel, |_| {})?;
+    let written = probe::probe_file(output, cancel)?.chapters;
+    if written.len() != embedded.len()
+        || written.iter().zip(embedded).any(|(a, b)| {
+            a.title != b.title
+                || (a.start_seconds - b.start_seconds).abs() > 0.002
+                || (a.end_seconds - b.end_seconds).abs() > 0.002
+        })
+    {
+        return Err("The output could not preserve the embedded chapter names and timing.".into());
+    }
     Ok(())
 }
 

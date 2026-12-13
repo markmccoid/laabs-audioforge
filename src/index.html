@@ -11,6 +11,8 @@
     <script defer src="naming.js"></script>
     <script defer src="app.js"></script>
     <script defer src="details.js"></script>
+    <link rel="stylesheet" href="chapters.css" />
+    <script defer src="chapters.js"></script>
     <link rel="stylesheet" href="folders.css" />
     <script defer src="folders.js"></script>
     <link rel="stylesheet" href="covers.css" />
@@ -24,7 +26,7 @@
     <dialog id="covers" aria-labelledby="covers-title"></dialog>
     <dialog id="namingHelp" aria-labelledby="naming-help-title">
       <h2 id="naming-help-title">Available naming tokens</h2>
-      <p>Tokens are case-insensitive. The file extension is added automatically.</p>
+      <p>Use slashes to create subfolders under the output folder. For example, <code>{author}/{author}-{title}</code> creates a folder for each author. Tokens are case-insensitive and the extension is added automatically.</p>
       <ul>
         <li><code>{author}</code> — author</li>
         <li><code>{title}</code> — book title</li>

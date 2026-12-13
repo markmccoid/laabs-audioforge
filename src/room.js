@@ -90,7 +90,7 @@ function useLibrary(id, project) {
   sourceLimit = 40;
   group = "All books";
   filter = "All statuses";
-  page = trackPage = 0;
+  page = 0;
   editing = null;
   view = "library";
 }
@@ -217,13 +217,7 @@ async function importAudio(mode) {
         filters: [{ name: "Audio files", extensions: AUDIO_EXTENSIONS }],
       });
       if (!picked?.length) return;
-      const collator = new Intl.Collator(undefined, {
-        numeric: true,
-        sensitivity: "base",
-      });
-      const files = (Array.isArray(picked) ? picked : [picked]).sort(
-        collator.compare,
-      );
+      const files = (Array.isArray(picked) ? picked : [picked]).sort(chapterCollator.compare);
       const folder = parentPath(files[0]);
       const title = files.length === 1 ? stem(files[0]) : basename(folder);
       useSolo(newBook({ title, files, folder }, -1));
@@ -296,7 +290,6 @@ async function importAudio(mode) {
 function useSolo(book) {
   solo = book;
   editing = null;
-  trackPage = 0;
   view = "book";
 }
 
@@ -373,11 +366,9 @@ async function review(
   const targeted = list.map((book) => {
     const s = settings(book);
     const resolvedMode = engineMode(s.mode);
-    const path =
-      resolvedMode === "update-in-place"
-        ? book.files[0] || ""
-        : output(book, destination);
-    return { book, path, s, resolvedMode };
+    const selection = chapterSelection(book);
+    const path = output(book, destination, selection.files);
+    return { book, path, s, resolvedMode, selection };
   });
   const found = await findExisting(
     targeted
@@ -402,10 +393,10 @@ async function review(
   const ready = [];
   const skipped = new Map();
   let hasExistingCollision = false;
-  for (const { book, path, s, resolvedMode } of targeted) {
+  for (const { book, path, s, resolvedMode, selection } of targeted) {
     const key = pathKey(path);
     const passThroughProblem =
-      resolvedMode === "pass-through" ? passThroughIssue(book.files) : "";
+      resolvedMode === "pass-through" ? passThroughIssue(selection.files) : "";
     let reason = "";
     if (!book.on) reason = "Excluded book";
     else if (mode === "review" && groupOf(book)?.disabled)
@@ -413,6 +404,7 @@ async function review(
     else if (book.history && mode !== "singleReview")
       reason = "Previously converted with LAABS";
     else if (readErrors.has(book)) reason = "Source unavailable or unreadable";
+    else if (!selection.files.length) reason = "At least one source file is required";
     else if (resolvedMode === "update-in-place" && book.files.length !== 1)
       reason = "Update in place requires a single file";
     else if (
@@ -437,6 +429,7 @@ async function review(
       continue;
     }
     taken.add(key);
+    const included = new Set(selection.files);
     ready.push({
       id: crypto.randomUUID(),
       key: bookKey(book),
@@ -448,7 +441,8 @@ async function review(
       progress: 0,
       error: "",
       request: {
-        files: [...book.files],
+        files: selection.files,
+        excludedFiles: book.files.filter((file) => !included.has(file)),
         output: path,
         title: book.title,
         author: s.author || book.author,
@@ -471,7 +465,8 @@ async function review(
         overwriteExisting:
           resolvedMode !== "update-in-place" && Boolean(replaceExisting),
         sourceFolder: book.folderSource ? book.folder : null,
-        chapters: chapterNames(book),
+        chapterPlan: resolvedMode === "update-in-place" ? null : selection.chapterPlan,
+        embeddedTitles: selection.embeddedTitles,
       },
     });
   }
@@ -483,8 +478,8 @@ async function review(
     emptyLabel:
       mode === "singleReview" ? undefined : "Use each book’s destination",
   };
-  const hasOutputJobs = ready.some(
-    (job) => job.request.mode !== "update-in-place",
+  const hasOutputJobs = targeted.some(
+    (item) => item.resolvedMode !== "update-in-place",
   );
   const hasInPlaceJobs = ready.some(
     (job) => job.request.mode === "update-in-place",
@@ -659,6 +654,11 @@ async function refreshCompletedBookHistory(job) {
     (solo && bookKey(solo) === job.key ? solo : null);
   if (!book) return;
   if (book.id !== -1 && job.projectId !== activeId) return;
+  if (job.request.mode === "update-in-place") {
+    inspected.delete(book);
+    readErrors.delete(book);
+    thumbnails.delete(book);
+  }
   try {
     const extras = await invoke("book_extras", {
       files: book.files,
@@ -1012,7 +1012,8 @@ function planLibraryRefresh(previous, found) {
       folder: item.folder,
       files: customOrder ? [...ordered, ...inputs.values()] : item.files,
       detected: fresh.detected,
-      chapter: old.chapter === old.detected ? fresh.detected : old.chapter,
+      chapter: old.chapterSourceChosen || old.chapter !== old.detected
+        ? old.chapter : fresh.chapter,
     };
   });
   const missing = previous.filter((b) => !kept.has(b));
