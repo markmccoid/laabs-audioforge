@@ -15,6 +15,8 @@ const icons = {
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6",
   plus: "M5 12h14M12 5v14",
   refresh: "M3 10a9 9 0 0 1 15-5l3 3m0-6v6h-6M21 14a9 9 0 0 1-15 5l-3-3m0 6v-6h6",
+  undo: "M9 5l-6 6 6 6M3 11h12a5 5 0 0 1 0 10h-2",
+  minusCircle: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM8 12h8",
   next: "M4 12h16m-6-6 6 6-6 6",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   list: "M3 5h18M3 12h18M3 19h18",
@@ -238,7 +240,7 @@ const settings = (b) => {
     ...b.over,
   };
   resolved.author ||= b.tags?.author || b.author || b.history?.author || "";
-  resolved.genre ||= b.tags?.genre || "";
+  if (b.over?.genre !== "") resolved.genre ||= b.tags?.genre || "";
   return resolved;
 };
 const bookKey = (b) => b.key || `${activeId}:${b.id}`;
@@ -780,8 +782,8 @@ function settingsForm(type, b, bookshelf) {
     ) +
     field(
       "genre",
-      app ? "Default genre" : "Genre · blank uses default",
-      target.genre,
+      app ? "Default genre" : b ? "Genre" : "Genre · blank uses default",
+      target.genre ?? (b ? inherited.genre : ""),
     ) +
     choice("format", "Output format", ["M4B", "MP3"]) +
     choice("quality", "Audio quality", QUALITIES) +
@@ -886,7 +888,7 @@ function settingsForm(type, b, bookshelf) {
         )
       : "") +
     (!app ? button("resetDefaults", "Reset conversion overrides") : "");
-  modal(title, html, async (data) => {
+  modal(title, `<div class="settings-fields">${html}</div>`, async (data) => {
     if (b && !data.title.trim()) {
       showFormError("Enter a book title.");
       return false;
@@ -894,8 +896,11 @@ function settingsForm(type, b, bookshelf) {
     const values = {};
     for (const key of conversionFields) {
       const value = (data[key] ?? "").trim();
-      if (value && (key === "pattern" || !value.startsWith(inherit)))
+      if (b && key === "genre") {
+        if (value !== inherited.genre.trim()) values.genre = value;
+      } else if (value && (key === "pattern" || !value.startsWith(inherit))) {
         values[key] = value;
+      }
     }
     if (values.pattern) validateNamingPattern(values.pattern);
     if (data.source) values.destination = SOURCE_FOLDER;
@@ -959,8 +964,7 @@ function settingsForm(type, b, bookshelf) {
   const updateNaming = bindNamingField(form, app, b, inherited);
   if (b) {
     bindBookArt(form, b);
-    for (const key of ["author", "genre"])
-      panel.querySelector("[name=" + key + "]").placeholder = inherited[key];
+    form.elements.author.placeholder = inherited.author;
   }
   const source = panel.querySelector("[name=source]");
   const updateDestination = () => {
@@ -1018,7 +1022,7 @@ function settingsForm(type, b, bookshelf) {
       for (const key of conversionFields) {
         const input = panel.querySelector("[name=" + key + "]");
         if (input.tagName === "SELECT") input.selectedIndex = 0;
-        else input.value = "";
+        else input.value = b && key === "genre" ? inherited.genre : "";
       }
       if (form.elements.copyFiles) form.elements.copyFiles.checked = true;
       if (form.elements.fastMode)

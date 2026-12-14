@@ -718,6 +718,9 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     let directory = tempfile::tempdir().unwrap();
     let m4b = source_with_art(directory.path());
     tags::set_mp4_keyword_for_test(&m4b, "unwanted-tag").unwrap();
+    let mut m4b_tags = mp4ameta::Tag::read_from_path(&m4b).unwrap();
+    m4b_tags.set_genre("Fiction");
+    m4b_tags.write_to_path(&m4b).unwrap();
     let new_cover = directory.path().join("NewCover.png");
     picture(&new_cover, "48x48");
 
@@ -729,6 +732,8 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     m4b_job.series_title = "Chronicles".into();
     m4b_job.series_part = "3".into();
     m4b_job.description = "Updated blurb".into();
+    m4b_job.genre.clear();
+    m4b_job.clear_genre = true;
     m4b_job.clear_keyword_tags = true;
     m4b_job.cover_path = Some(new_cover.to_string_lossy().into_owned());
     convert(m4b_job, &AtomicBool::new(false), |_| {}).unwrap();
@@ -741,6 +746,7 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     assert_eq!(tags_json["show"], "Chronicles");
     assert_eq!(tags_json["comment"], "Updated blurb");
     assert!(tags_json["keywords"].is_null());
+    assert!(tags_json["genre"].is_null());
     assert!(directory.path().join("With cover.laab.json").is_file());
 
     // Also test single-file MP3 update-in-place via lofty.
@@ -748,19 +754,22 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     ffmpeg_sample(
         &mp3,
         "sine=duration=1:sample_rate=44100",
-        &["-c:a", "libmp3lame", "-b:a", "64k"],
+        &["-c:a", "libmp3lame", "-b:a", "64k", "-metadata", "genre=Fiction"],
     );
     let mut mp3_job = request(&[&mp3], &mp3, &[]);
     mp3_job.mode = ConversionMode::UpdateInPlace;
     mp3_job.title = "Updated MP3".into();
     mp3_job.narrator = "MP3 Reader".into();
     mp3_job.series_title = "MP3 Series".into();
+    mp3_job.genre.clear();
+    mp3_job.clear_genre = true;
     mp3_job.cover_path = Some(new_cover.to_string_lossy().into_owned());
     convert(mp3_job, &AtomicBool::new(false), |_| {}).unwrap();
 
     let mp3_media = inspect(&mp3);
     assert_eq!(mp3_media["format"]["tags"]["title"], "Updated MP3");
     assert_eq!(mp3_media["format"]["tags"]["composer"], "MP3 Reader");
+    assert!(mp3_media["format"]["tags"]["genre"].is_null());
     assert!(directory.path().join("Voice.laab.json").is_file());
     assert_no_workspace(directory.path());
 }

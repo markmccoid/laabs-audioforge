@@ -26,6 +26,12 @@ pub struct BookMetadata {
 #[serde(rename_all = "camelCase")]
 struct AudioFileDetails {
     file: String,
+    duration: Option<f64>,
+    size_bytes: Option<u64>,
+    codec: Option<String>,
+    bitrate_bps: Option<u64>,
+    sample_rate_hz: Option<u32>,
+    channels: Option<u32>,
     created_at: Option<u64>,
     modified_at: Option<u64>,
     chapters: Vec<SourceChapter>,
@@ -52,6 +58,10 @@ struct TagsAndDuration {
 struct Stream {
     index: u32,
     codec_type: Option<String>,
+    codec_name: Option<String>,
+    bit_rate: Option<String>,
+    sample_rate: Option<String>,
+    channels: Option<u32>,
     #[serde(default)]
     disposition: Disposition,
     #[serde(flatten)]
@@ -109,20 +119,34 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
             ],
         );
         fill_tag(&mut metadata.year, &tags, &["year", "date"]);
-        metadata.duration += [
+        let duration = [
             audio.info.duration.as_deref(),
             probe.format.duration.as_deref(),
         ]
         .into_iter()
         .flatten()
         .filter_map(|duration| duration.parse::<f64>().ok())
-        .find(|duration| duration.is_finite() && *duration > 0.0)
-        .unwrap_or_default();
+        .find(|duration| duration.is_finite() && *duration > 0.0);
+        metadata.duration += duration.unwrap_or_default();
         let chapters = chapters::normalize(probe.chapters);
         metadata.chapter_count += chapters.len();
         let stat = fs::metadata(&path).ok();
         metadata.audio_files.push(AudioFileDetails {
             file: file.clone(),
+            duration,
+            size_bytes: stat.as_ref().map(fs::Metadata::len),
+            codec: audio.codec_name.clone(),
+            bitrate_bps: audio
+                .bit_rate
+                .as_deref()
+                .and_then(|rate| rate.parse::<u64>().ok())
+                .filter(|&rate| rate > 0),
+            sample_rate_hz: audio
+                .sample_rate
+                .as_deref()
+                .and_then(|rate| rate.parse::<u32>().ok())
+                .filter(|&rate| rate > 0),
+            channels: audio.channels.filter(|&count| count > 0),
             created_at: stat.as_ref().and_then(|stat| timestamp_ms(stat.created())),
             modified_at: stat.as_ref().and_then(|stat| timestamp_ms(stat.modified())),
             chapters,
@@ -192,7 +216,7 @@ fn probe(path: &Path) -> Result<Probe, String> {
             "-v",
             "error",
             "-show_entries",
-            "stream=index,codec_type,duration:stream_disposition=attached_pic:stream_tags:format=duration:format_tags:chapter=start_time,end_time:chapter_tags",
+            "stream=index,codec_type,codec_name,duration,bit_rate,sample_rate,channels:stream_disposition=attached_pic:stream_tags:format=duration:format_tags:chapter=start_time,end_time:chapter_tags",
             "-of",
             "json",
             "-protocol_whitelist",
@@ -444,6 +468,13 @@ mod tests {
         assert_eq!(data.title, "Recorded Book");
         assert_eq!(data.chapter_count, 0);
         assert!((data.duration - 2.0).abs() < 0.1);
+        for details in &data.audio_files {
+            assert_eq!(details.duration, Some(1.0));
+            assert!(details.size_bytes.is_some_and(|size| size > 0));
+            assert_eq!(details.codec.as_deref(), Some("flac"));
+            assert_eq!(details.sample_rate_hz, Some(44_100));
+            assert_eq!(details.channels, Some(1));
+        }
         assert_eq!(data.cover_source, Some("folder"));
         assert!(data
             .cover

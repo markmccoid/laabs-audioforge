@@ -128,6 +128,29 @@ function chapterTime(seconds) {
   return Math.floor(elapsed / 3600) + ":" + min + ":" + sec;
 }
 
+const chapterAudioNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function chapterFileInfo(file, folder, details = {}) {
+  const { duration, sizeBytes, codec, bitrateBps, sampleRateHz, channels } = details;
+  const size = sizeBytes >= 1024 ** 2 ? [sizeBytes / 1024 ** 2, "MiB"]
+    : sizeBytes >= 1024 ? [sizeBytes / 1024, "KiB"]
+    : [sizeBytes, "B"];
+  const facts = [
+    ["duration", "Duration", duration > 0 && chapterTime(duration)],
+    ["size", "File size", sizeBytes != null && chapterAudioNumber.format(size[0]) + " " + size[1]],
+    ["codec", "Audio codec", codec?.toUpperCase()],
+    ["bitrate", "Bitrate", bitrateBps > 0 && Math.round(bitrateBps / 1000) + " kbps"],
+    ["sample-rate", "Sample rate", sampleRateHz > 0 && chapterAudioNumber.format(sampleRateHz / 1000) + " kHz"],
+    ["channels", "Channels", channels === 1 ? "Mono" : channels === 2 ? "Stereo" : channels > 2 && count(channels, "channel")],
+  ].filter(([, , value]) => value).map(([kind, label, value]) =>
+    `<span data-audio-fact="${kind}" title="${label}">${escapeText(value)}</span>`,
+  ).join("");
+  return `<span class="chapter-file-info">
+    <span class="chapter-filename" title="${escapeText(file)}">${escapeText(relativePath(file, folder))}</span>
+    ${facts ? `<span class="chapter-file-facts">${facts}</span>` : ""}
+  </span>`;
+}
+
 function chapterOverview(book, names) {
   return `<div class="summary"><h2>Chapters</h2>${button("chapters:" + book.id, "Edit chapters", "edit")}</div>
     <ol class="chapter-preview">${names.slice(0, 8).map((name) =>
@@ -245,6 +268,10 @@ function editChapters(book) {
   const previouslyRemoved = removedChapterFiles(book);
   const removed = new Set(book.files.filter((file) => previouslyRemoved.has(pathKey(file))));
   const embedded = embeddedRows(book, book.files, edits);
+  const audioDetails = new Map(
+    (book.tags?.audioFiles || []).map((entry) => [pathKey(entry.file), entry]),
+  );
+  const fileInfo = (file) => chapterFileInfo(file, book.folder, audioDetails.get(pathKey(file)));
   const modes = ["One per file"];
   if (book.detected === "Disc folders" || book.chapter === "Disc folders") modes.push("Disc folders");
   if (embedded.length) modes.push("Embedded");
@@ -253,6 +280,8 @@ function editChapters(book) {
   const fileTitles = new Map(edits.fileTitles || []);
   const control = (action, label, attributes = "") =>
     `<button type="button" data-chapter-action="${action}" ${attributes}>${label}</button>`;
+  const iconControl = (action, symbol, tooltip, label, attributes = "") =>
+    control(action, icon(symbol), `class="chapter-icon-button" title="${tooltip}" aria-label="${escapeText(label)}" ${attributes}`);
   const writeDraft = () => {
     form.elements.chapterDraft.value = JSON.stringify({
       source, sort, descending, rows, removed: [...removed],
@@ -271,22 +300,34 @@ function editChapters(book) {
       ${control("reverse", "Reverse order")}
       ${control("group", "Group selected", "hidden")}
     </div></div>
-    <details class="chapter-bulk"><summary>Find and replace</summary>
-      <div class="chapter-tools"><label>Find<input id="chapterFind" type="text"></label>
-      <label>Replace with<input id="chapterReplace" type="text"></label>
-      <label class="check"><input id="chapterCase" type="checkbox">Match case</label>
-      ${control("replace", "Replace all")}</div>
+    <details class="chapter-bulk">
+      <summary>Bulk rename tools</summary>
+      <div class="chapter-bulk-tools">
+        <section class="chapter-bulk-card">
+          <h3>Find and replace</h3>
+          <label>Find<input id="chapterFind" type="text"></label>
+          <label>Replace with<input id="chapterReplace" type="text"></label>
+          <label class="check"><input id="chapterCase" type="checkbox">Match case</label>
+          ${control("replace", "Replace all")}
+        </section>
+        <section class="chapter-bulk-card">
+          <h3>Number chapters</h3>
+          <label>Starting number<input id="chapterFirst" inputmode="numeric" value="1"></label>
+          <label>Template<input id="chapterNumberPattern" value="Chapter {n}" title="Use {n} for the number and {name} for the current name"></label>
+          ${control("number", "Apply numbering")}
+        </section>
+        <section class="chapter-bulk-card">
+          <h3>Add prefix or suffix</h3>
+          <label>Prefix<input id="chapterPrefix"></label>
+          <label>Suffix<input id="chapterSuffix"></label>
+          ${control("affix", "Apply")}
+        </section>
+      </div>
     </details>
-    <details class="chapter-bulk"><summary>Number chapters</summary>
-      <div class="chapter-tools"><label>Starting number<input id="chapterFirst" inputmode="numeric" value="1"></label>
-      <label>Template<input id="chapterNumberPattern" value="Chapter {n}" title="Use {n} for the number and {name} for the current name"></label>
-      ${control("number", "Apply numbering")}</div>
-    </details>
-    <details class="chapter-bulk"><summary>Add prefix or suffix</summary>
-      <div class="chapter-tools"><label>Prefix<input id="chapterPrefix"></label>
-      <label>Suffix<input id="chapterSuffix"></label>${control("affix", "Apply")}</div>
-    </details>
-    <div class="chapter-tools"><small data-chapter-status role="status"></small>
+    <div class="chapter-tools"><div class="chapter-summary">
+      <small data-chapter-status role="status"></small>
+      <div data-chapter-shared-file hidden></div>
+      </div>
       ${control("revert-all", "Revert all names")}</div>
     <div class="chapter-list"></div>
     <div class="chapter-context-menu" popover role="menu" aria-label="Chapter actions">
@@ -313,6 +354,7 @@ function editChapters(book) {
   const form = panel.querySelector("form");
   const list = form.querySelector(".chapter-list");
   const status = form.querySelector("[data-chapter-status]");
+  const sharedFile = form.querySelector("[data-chapter-shared-file]");
   const fileTools = form.querySelector("[data-file-tools]");
   const contextMenu = form.querySelector(".chapter-context-menu");
   const removedFiles = form.querySelector("[data-removed-files]");
@@ -331,6 +373,9 @@ function editChapters(book) {
     const included = rows.flatMap((row) => row.files);
     const shown = visibleRows();
     const fallback = isEmbedded ? included.filter((file) => !embeddedByFile.has(file)) : [];
+    const hasSharedFile = isEmbedded && included.length === 1 && shown.length > 1;
+    sharedFile.hidden = !hasSharedFile;
+    sharedFile.innerHTML = hasSharedFile ? fileInfo(included[0]) : "";
     fileTools.hidden = isEmbedded;
     removedFiles.hidden = !removed.size || isEmbedded;
     removedFiles.innerHTML = removed.size ? `<details><summary>${count(removed.size, "removed file")}</summary><ul>${[...removed].map((file, i) =>
@@ -348,17 +393,18 @@ function editChapters(book) {
           `<input data-chapter-select type="checkbox" aria-label="Select chapter ${i + 1}" ${selected.has(row) ? "checked" : ""}>
           ${manual ? '<span class="chapter-handle" title="Drag to reorder" aria-hidden="true">&#10303;</span>' : ""}`}
         <input data-chapter-title type="text" value="${name}" placeholder="${escapeText(original)}" aria-label="${label}">
-        ${control("revert", "Revert", `aria-label="Revert chapter ${i + 1} name"`)}
+        ${iconControl("revert", "undo", "Revert chapter name", `Revert chapter ${i + 1} name`)}
         ${manual ? control("up", "↑", `aria-label="Move chapter ${i + 1} up" ${i === 0 ? "disabled" : ""}`) +
           control("down", "↓", `aria-label="Move chapter ${i + 1} down" ${i === rows.length - 1 ? "disabled" : ""}`) : ""}
         ${!isEmbedded && row.files.length > 1 ? control("ungroup", "Ungroup") : ""}
         </div>
-        ${isEmbedded ? `<small class="chapter-filename">${escapeText(relativePath(row.file, book.folder))}</small>` :
-          `<ul>${row.files.map((file, j) => `<li><span title="${escapeText(file)}">${escapeText(relativePath(file, book.folder))}</span>
-          ${control("remove", "Remove", `data-file-index="${j}" aria-label="Remove ${escapeText(basename(file))} from conversion" ${included.length === 1 ? "disabled" : ""}`)}</li>`).join("")}</ul>`}
+        ${isEmbedded ? (hasSharedFile ? "" : fileInfo(row.file)) :
+          `<ul>${row.files.map((file, j) => `<li>${fileInfo(file)}
+          ${iconControl("remove", "minusCircle", "Remove file from conversion", `Remove ${basename(file)} from conversion`,
+            `data-file-index="${j}" ${included.length === 1 ? "disabled" : ""}`)}</li>`).join("")}</ul>`}
         </div>`;
     }).join("") + fallback.map((file) =>
-      `<p class="chapter-filename">${escapeText(basename(file))} uses its filename as the chapter title.</p>`,
+      `<div class="chapter-row">${fileInfo(file)} <small>Uses its filename as the chapter title.</small></div>`,
     ).join("");
     status.textContent = count(shown.length + fallback.length, "chapter") + " · " + count(included.length, "file");
     if (readErrors.has(book)) status.textContent += " · Some audio details are unavailable.";

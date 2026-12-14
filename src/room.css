@@ -361,7 +361,7 @@ dialog details p {
   display: none;
 }
 #discard {
-  max-width: 390px;
+  width: 460px;
 }
 #discard footer {
   padding-bottom: 0;
@@ -402,6 +402,23 @@ dialog form > footer {
   background: var(--surface);
   border-top: 1px solid var(--border);
   padding: 16px 0;
+}
+
+.settings-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px 20px;
+  align-items: start;
+}
+
+.settings-fields > :is(.cover-field, .advanced-audio, [data-setting="destination"], [data-setting="source"], [data-setting="pattern"], label:has([name="theme"], [name="description"], [name="resume"])) {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 680px) {
+  .settings-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Engine controls are intentionally quiet until a reader needs them. */

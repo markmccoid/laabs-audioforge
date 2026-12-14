@@ -149,8 +149,10 @@
     const previewSettings = (format) => {
       const next = { format };
       for (const name of ["author", "genre"])
-        next[name] = inputValue(name) || (!app && inherited[name]) ||
-          sampleBook[name] || sampleBook.tags?.[name] || "";
+        next[name] = book && name === "genre"
+          ? inputValue(name)
+          : inputValue(name) || (!app && inherited[name]) ||
+            sampleBook[name] || sampleBook.tags?.[name] || "";
       for (const name of ["title", "narrator", "year", "seriesTitle", "seriesPart"])
         if (form.elements[name]) next[name] = inputValue(name);
       return next;

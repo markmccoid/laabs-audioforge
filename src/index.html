@@ -31,9 +31,9 @@
   <body data-design="fieldguide">
     <a class="skip" href="#main">Skip to workspace</a>
     <div id="app"></div>
-    <dialog id="panel"></dialog>
-    <dialog id="covers" aria-labelledby="covers-title"></dialog>
-    <dialog id="namingHelp" aria-labelledby="naming-help-title">
+    <dialog id="panel" closedby="any"></dialog>
+    <dialog id="covers" closedby="any" aria-labelledby="covers-title"></dialog>
+    <dialog id="namingHelp" closedby="any" aria-labelledby="naming-help-title">
       <h2 id="naming-help-title">Available naming tokens</h2>
       <p>Use slashes to create subfolders under the output folder. For example, <code>{author}/{author}-{title}</code> creates a folder for each author. Tokens are case-insensitive and the extension is added automatically.</p>
       <ul>
@@ -46,7 +46,7 @@
       <p>Use slashes to create folders, for example <code>{author}/{author}-{title}</code>. Names are cleaned for Windows and always remain inside the selected output folder.</p>
       <form method="dialog"><footer><button>Close</button></footer></form>
     </dialog>
-    <dialog id="discard" aria-labelledby="discard-title">
+    <dialog id="discard" closedby="any" aria-labelledby="discard-title">
       <h2 id="discard-title">Discard changes?</h2>
       <p>Canceling will lose your unsaved changes.</p>
       <footer>

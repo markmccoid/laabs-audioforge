@@ -54,6 +54,8 @@ pub struct Conversion {
     pub author: String,
     pub genre: String,
     #[serde(default)]
+    pub clear_genre: bool,
+    #[serde(default)]
     pub narrator: String,
     #[serde(default)]
     pub year: String,
@@ -104,6 +106,7 @@ impl Default for Conversion {
             title: String::new(),
             author: String::new(),
             genre: String::new(),
+            clear_genre: false,
             narrator: String::new(),
             year: String::new(),
             series_title: String::new(),
@@ -757,7 +760,7 @@ pub(crate) fn apply_metadata_args(
         ("comment", &request.description),
         ("date", &request.year),
     ] {
-        if !value.is_empty() {
+        if !value.is_empty() || (key == "genre" && request.clear_genre) {
             command.arg("-metadata").arg(format!("{key}={value}"));
         }
     }

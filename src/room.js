@@ -447,6 +447,7 @@ async function review(
         title: book.title,
         author: s.author || book.author,
         genre: s.genre,
+        clearGenre: book.over?.genre === "",
         narrator: book.narrator ?? book.tags?.narrator ?? "",
         year: book.year ?? book.tags?.year ?? "",
         seriesTitle: book.seriesTitle ?? "",

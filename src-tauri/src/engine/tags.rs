@@ -293,6 +293,8 @@ fn apply_mp4_tags(
     }
     if !request.genre.is_empty() {
         tag.set_genre(&request.genre);
+    } else if request.clear_genre {
+        tag.remove_genres();
     }
     if !request.narrator.is_empty() {
         tag.set_composer(&request.narrator);
@@ -390,6 +392,14 @@ fn apply_mp3_tags(
             None,
             bytes,
         ));
+    }
+
+    if request.clear_genre && request.genre.is_empty() {
+        for kind in [TagType::Id3v2, TagType::Id3v1, TagType::Ape] {
+            if let Some(tag) = tagged.tag_mut(kind) {
+                tag.remove_key(&ItemKey::Genre);
+            }
+        }
     }
 
     tagged

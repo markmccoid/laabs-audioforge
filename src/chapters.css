@@ -1,10 +1,24 @@
 #panel:has(.chapter-editor) {
-  width: min(730px, 94vw);
+  width: 1100px;
+  padding: 16px;
+}
+
+#panel:has(.chapter-editor) form {
+  gap: 8px;
+}
+
+#panel:has(.chapter-editor) footer {
+  padding-top: 3px;
+}
+
+#panel:has(.chapter-editor) footer button {
+  padding: 5px 10px;
 }
 
 .chapter-editor {
   display: grid;
-  gap: 12px;
+  gap: 7px;
+  line-height: 1.3;
 }
 
 .chapter-editor [hidden] {
@@ -19,25 +33,95 @@
   display: flex;
   align-items: end;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+}
+
+.chapter-tools label:not(.check),
+.chapter-bulk-card label:not(.check) {
+  gap: 3px;
+}
+
+.chapter-tools > [data-file-tools]:not([hidden]) {
+  display: contents;
+}
+
+.chapter-editor input:not([type="checkbox"]),
+.chapter-editor select,
+.chapter-editor button {
+  padding: 5px 8px;
 }
 
 .chapter-tools label {
   flex: 1 1 125px;
 }
 
-.chapter-tools [role="status"] {
+.chapter-summary {
+  flex: 1 1 225px;
+  min-width: 0;
   margin-inline-end: auto;
 }
 
+.chapter-file-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.chapter-file-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-audio-fact="duration"] {
+  color: light-dark(#1555a0, #99c5ff);
+}
+
+[data-audio-fact="size"] {
+  color: light-dark(#795000, #efc675);
+}
+
+[data-audio-fact="codec"] {
+  color: light-dark(#6342a1, #cab3ff);
+}
+
+[data-audio-fact="bitrate"] {
+  color: light-dark(#00634e, #80d7ba);
+}
+
+[data-audio-fact="sample-rate"] {
+  color: light-dark(#096170, #86d7e3);
+}
+
+[data-audio-fact="channels"] {
+  color: light-dark(#9b3d63, #f4abc9);
+}
+
+.chapter-summary .chapter-file-info,
+.chapter-row > .chapter-file-info {
+  margin-block-start: 3px;
+}
+
+.chapter-bulk-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 6px;
+  padding: 6px;
+}
+
 .chapter-bulk {
+  max-height: none;
   background: var(--surface-nested);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 
 .chapter-bulk > summary {
-  padding: 10px 12px;
+  padding: 5px 8px;
   color: var(--color);
   user-select: none;
 }
@@ -46,27 +130,49 @@
   border-bottom: 1px solid var(--border);
 }
 
-.chapter-bulk > .chapter-tools {
-  padding: 12px;
+.chapter-bulk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.chapter-bulk-card h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.chapter-bulk-card button {
+  align-self: start;
+  margin-top: auto;
 }
 
 .chapter-list {
   display: grid;
-  gap: 8px;
+  gap: 4px;
 }
 
 .chapter-row {
   background: var(--surface-nested);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 9px;
+  padding: 5px 8px;
 }
 
 .chapter-row-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+}
+
+.chapter-row-head > small {
+  letter-spacing: 0;
+  white-space: nowrap;
 }
 
 .chapter-row-head [data-chapter-title] {
@@ -74,8 +180,20 @@
   min-width: 0;
 }
 
+.chapter-editor .chapter-icon-button {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+}
+
+.chapter-icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+
 .chapter-handle {
-  padding: 6px;
+  padding: 3px;
   cursor: grab;
   color: var(--sub);
   user-select: none;
@@ -102,11 +220,11 @@
 }
 
 .chapter-row[data-chapter-drop="before"]::after {
-  top: -5px;
+  top: -4px;
 }
 
 .chapter-row[data-chapter-drop="after"]::after {
-  bottom: -5px;
+  bottom: -4px;
 }
 
 .chapter-context-menu {
@@ -149,7 +267,13 @@
   font-size: 13px;
 }
 
-.chapter-row ul,
+.chapter-row ul {
+  display: grid;
+  gap: 3px;
+  margin: 3px 0 0;
+  padding-inline-start: 20px;
+}
+
 .chapter-preview {
   margin: 8px 0;
   padding-inline-start: 24px;
@@ -162,13 +286,15 @@
   justify-content: space-between;
 }
 
-.chapter-row li span,
 .chapter-preview,
 .chapter-filename {
   overflow-wrap: anywhere;
 }
 
-.chapter-filename,
+.chapter-filename {
+  color: var(--color);
+}
+
 .chapter-more {
   color: var(--sub);
 }

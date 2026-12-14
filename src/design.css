@@ -593,7 +593,8 @@ dialog {
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: var(--shadow-dialog);
-  width: min(490px, 94vw);
+  width: 960px;
+  max-width: calc(100vw - 48px);
   padding: 25px;
   max-height: 90vh;
 }
