@@ -232,14 +232,18 @@ const groupOf = (b) =>
 const groupNames = () => ["Unassigned", ...groups.map((g) => g.name)];
 const scope = () =>
   books.filter((b) => group === "All books" || group === b.group);
+const bookDefaults = (b) => ({
+  ...prefs,
+  ...(b.id === -1 ? {} : library),
+  ...groupOf(b),
+});
 const settings = (b) => {
   const resolved = {
-    ...prefs,
-    ...(b.id === -1 ? {} : library),
-    ...groupOf(b),
+    ...bookDefaults(b),
     ...b.over,
   };
-  resolved.author ||= b.tags?.author || b.author || b.history?.author || "";
+  if (b.over?.author !== "")
+    resolved.author ||= b.tags?.author || b.author || b.history?.author || "";
   if (b.over?.genre !== "") resolved.genre ||= b.tags?.genre || "";
   return resolved;
 };
@@ -278,13 +282,34 @@ function newBook(
 
 function output(b, override = "", files) {
   const s = settings(b);
+  if (typeof override === "string" && override) s.destination = override;
+  return resolveBookOutput(b, s, files);
+}
+
+function resolveBookOutput(b, s, files) {
   const mode = engineMode(s.mode);
   if (mode === "update-in-place") return b.files[0] || "";
-  if (typeof override === "string" && override) s.destination = override;
   const folder = s.destination === SOURCE_FOLDER ? b.folder : s.destination;
   if (!folder) return "";
   if (mode === "pass-through") s.format = passThroughOutputFormat(files ?? chapterSelection(b).files);
   return resolveNamingPattern(folder, s.pattern, namingTokens(b, s));
+}
+
+function outputCandidates(book, files) {
+  const { destination, pattern, mode, format } = bookDefaults(book);
+  const effective = settings(book);
+  const sources = new Set(book.files.map(pathKey));
+  const paths = [];
+  for (const s of [{ ...effective, destination, pattern, mode, format }, effective]) {
+    if (engineMode(s.mode) === "update-in-place") continue;
+    const path = resolveBookOutput(book, s, files);
+    if (path && !sources.has(pathKey(path))) paths.push(path);
+  }
+  return paths;
+}
+
+function existingOutput(book, found = existing) {
+  return outputCandidates(book).find((path) => found.has(pathKey(path)));
 }
 
 function passThroughOutputFormat(files) {
@@ -321,7 +346,6 @@ function status(b) {
   if (b.history) return "LAABS";
   if (job?.status === "Done" && pathKey(job.path) === pathKey(output(b)))
     return "Done";
-  if (existing.has(pathKey(output(b)))) return "Exists";
   if (job?.status === "Failed" || job?.status === "Cancelled")
     return job.status;
   return "Ready";
@@ -422,12 +446,10 @@ function paint() {
 }
 
 function navigation() {
-  const pending = jobs.filter(isPending).length;
   const nav = [
     ["home", "Home"],
     ["library", "Library"],
     ["book", "Single book"],
-    ["queue", pending ? "Queue · " + pending : "Queue"],
   ];
   const quickAccess = recent
     .slice(0, 5)
@@ -444,7 +466,9 @@ function navigation() {
     )
     .join("");
   const dark = effectiveTheme() === "dark";
-  return `<aside><div class="brand"><img src="librarian.png" alt="">AudioForge</div><nav aria-label="Workspace">${nav.map(([key, label]) => button(key, label, key, view === key ? "active" : "")).join("")}</nav>
+  return `<aside><div class="brand"><img src="librarian.png" alt="">AudioForge</div><nav aria-label="Workspace">${nav.map(([key, label]) => button(key, label, key, view === key ? "active" : "")).join("")}
+    ${button("queue", "Queue", "queue", view === "queue" ? "active" : "")}
+    <ul class="queue-counts">${queueCounts()}</ul></nav>
     ${view === "home" && quickAccess ? '<section class="sidenav"><small>SAVED LIBRARIES</small>' + quickAccess + "</section>" : ""}
     ${activeId && ["library", "sources"].includes(view) ? '<section class="sidenav"><div class="line"><small>BOOKSHELVES</small>' + button("new", "+") + "</div>" + shelves + button("sources", "Source files", "list", view === "sources" ? "active" : "") + "</section>" : ""}
     <div class="end">${button("toggleTheme", dark ? "Light mode" : "Dark mode", dark ? "sun" : "moon")}${button("settings", "Settings", "settings")}</div></aside>`;
@@ -498,9 +522,16 @@ function filteredBooks() {
   const q = query.trim().toLowerCase();
   return scope().filter(
     (book) =>
-      (filter === "All statuses" || status(book) === filter) &&
+      matchesStatus(book) &&
       (book.title + " " + settings(book).author).toLowerCase().includes(q),
   );
+}
+
+function matchesStatus(book) {
+  if (filter === "All statuses") return true;
+  if (filter === "Exists") return Boolean(existingOutput(book));
+  if (filter === "LAABS") return Boolean(book.history);
+  return status(book) === filter && (filter !== "Ready" || !existingOutput(book));
 }
 
 function results() {
@@ -520,14 +551,22 @@ function results() {
         const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b><em>${escapeText(settings(b).author || "Unknown author")}</em></span></button>`;
         const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
         const chapters = `<button class="chap" data-do="chapters:${b.id}" title="${escapeText(displayChapter(chapterSource(b)))}">${escapeText(grid ? displayChapter(chapterSource(b)) : chapterSource(b))}</button>`;
-        const badge =
-          state === "LAABS"
+        const found = existingOutput(b);
+        const outputBadge = found
+          ? `<button type="button" class="badge" data-state="Exists" data-do="existingOutput:${b.id}" title="Bulk conversion skips this book. Show the output location.">Output exists</button>`
+          : "";
+        const historyBadge =
+          b.history
             ? button("history:" + b.id, "LAABS ✓", "", "badge prior")
-            : `<span class="badge" data-state="${state}">${state}</span>`;
+            : "";
+        const stateBadge = state === "LAABS" || (found && state === "Ready")
+          ? ""
+          : `<span class="badge" data-state="${state}">${state}</span>`;
+        const badges = `<div class="book-statuses">${historyBadge}${outputBadge}${stateBadge}</div>`;
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
         return grid
-          ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badge}${picker}${edit}</div></article>`
-          : `<article class="row">${picker}${title}${source}${bookFileLabel(b)}${chapters}${badge}${edit}</article>`;
+          ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badges}${picker}${edit}</div></article>`
+          : `<article class="row">${picker}${title}${source}${bookFileLabel(b)}${chapters}${badges}${edit}</article>`;
       })
       .join(
         "",
@@ -554,7 +593,7 @@ function editor() {
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
     <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(selection.files.length, "source file")}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
     ${chapterOverview(b, selection.names)}</section>
-    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${button("options:" + b.id, "Book settings", "settings")}${button("settings", "App defaults")}</section></div>`;
+    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</section></div>`;
 }
 
 function sourceRows() {
@@ -654,6 +693,7 @@ document.addEventListener("keydown", (event) => {
     if (!event.repeat && !submit.disabled) form.requestSubmit(submit);
   } else if (
     event.target.tagName !== "SELECT" &&
+    event.target.tagName !== "TEXTAREA" &&
     event.target.type !== "button"
   ) {
     event.preventDefault();
@@ -740,7 +780,7 @@ function settingsForm(type, b, bookshelf) {
   const title = app
     ? "Settings & defaults"
     : b
-      ? "Book settings"
+      ? "Book Details"
       : bookshelf
         ? bookshelf.name + " defaults"
         : "Library defaults";
@@ -757,34 +797,42 @@ function settingsForm(type, b, bookshelf) {
   const destination =
     target.destination === SOURCE_FOLDER ? "" : target.destination || "";
   const folderConfig = { app, destination, inherited: inherited.destination };
-  const metadata = b
-    ? bookArtFields(b) +
-      field("title", "Title", b.title) +
-      field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) +
-      field("year", "Year", b.year ?? b.tags?.year) +
-      field("seriesTitle", "Series title", b.seriesTitle ?? "") +
-      field("seriesPart", "Series part / book #", b.seriesPart ?? "") +
-      field("description", "Description", b.description ?? "") +
-      (b.id !== -1
-        ? select("group", "Bookshelf", groupNames(), b.group) +
-          check("on", "Include in conversion", b.on)
-        : "")
-    : "";
-  const html =
-    metadata +
+  const bookTextDefaults = b
+    ? {
+        author: inherited.author,
+        genre: inherited.genre,
+        pattern: inherited.pattern || DEFAULTS.pattern,
+      }
+    : {};
+  const credits =
     (app
       ? select("theme", "Appearance", THEMES, normalizeTheme(prefs.theme))
       : "") +
     field(
       "author",
-      app ? "Default author" : "Author · blank uses default",
-      target.author,
+      app ? "Default author" : b ? "Author" : "Author · blank uses default",
+      target.author ?? bookTextDefaults.author,
     ) +
+    (b ? field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) : "") +
     field(
       "genre",
       app ? "Default genre" : b ? "Genre" : "Genre · blank uses default",
       target.genre ?? (b ? inherited.genre : ""),
-    ) +
+    );
+  const metadata = b
+    ? bookArtFields(b) +
+      field("title", "Title", b.title) +
+      credits +
+      field("year", "Year", b.year ?? b.tags?.year) +
+      field("seriesTitle", "Series title", b.seriesTitle ?? "") +
+      field("seriesPart", "Series part / book #", b.seriesPart ?? "") +
+      `<label>Description<textarea name="description" rows="3">\n${escapeText(b.description)}</textarea></label>`
+    : credits;
+  const membership = b && b.id !== -1
+    ? select("group", "Bookshelf", groupNames(), b.group) +
+      check("on", "Include in conversion", b.on)
+    : "";
+  const conversion =
     choice("format", "Output format", ["M4B", "MP3"]) +
     choice("quality", "Audio quality", QUALITIES) +
     `<details class="advanced-audio"><summary>Advanced audio &amp; engine</summary>` +
@@ -849,14 +897,15 @@ function settingsForm(type, b, bookshelf) {
           prefs.ffmpegDir || "",
         )
       : "") +
-    `</details>` +
+    `</details>`;
+  const output =
     settingField("destination", folderPicker(folderConfig)) +
     settingField("source", check(
       "source",
       "Write beside source files",
       target.destination === SOURCE_FOLDER,
     )) +
-    settingField("pattern", namingField(target.pattern, app)) +
+    settingField("pattern", namingField(target.pattern || bookTextDefaults.pattern, app)) +
     (app
       ? check(
           "resume",
@@ -887,8 +936,24 @@ function settingsForm(type, b, bookshelf) {
           bookshelf.disabled,
         )
       : "") +
-    (!app ? button("resetDefaults", "Reset conversion overrides") : "");
-  modal(title, `<div class="settings-fields">${html}</div>`, async (data) => {
+    (b?.companions?.length
+      ? check("copyFiles", "Copy " + count(b.companions.length, "companion file") + " with this book", b.copyFiles !== false)
+      : "");
+  const resetButton = app ? "" : button("resetDefaults", "Reset conversion overrides");
+  const section = (heading, fields) =>
+    `<section class="settings-fields"><h3>${heading}</h3>${fields}</section>`;
+  const html = b
+    ? `<div class="book-details">
+        ${section("Book information", metadata)}
+        <div class="book-settings">
+          ${membership ? section("Library", membership) : ""}
+          ${section("Conversion", conversion)}
+          ${section("Output", output)}
+          ${resetButton}
+        </div>
+      </div>`
+    : `<div class="settings-fields">${metadata + conversion + output + resetButton}</div>`;
+  modal(title, html, async (data) => {
     if (b && !data.title.trim()) {
       showFormError("Enter a book title.");
       return false;
@@ -896,13 +961,14 @@ function settingsForm(type, b, bookshelf) {
     const values = {};
     for (const key of conversionFields) {
       const value = (data[key] ?? "").trim();
-      if (b && key === "genre") {
-        if (value !== inherited.genre.trim()) values.genre = value;
+      if (Object.hasOwn(bookTextDefaults, key)) {
+        if (key === "pattern") validateNamingPattern(value);
+        if (value !== bookTextDefaults[key].trim()) values[key] = value;
       } else if (value && (key === "pattern" || !value.startsWith(inherit))) {
         values[key] = value;
       }
     }
-    if (values.pattern) validateNamingPattern(values.pattern);
+    if (!b && values.pattern) validateNamingPattern(values.pattern);
     if (data.source) values.destination = SOURCE_FOLDER;
     if (app) {
       const next = {
@@ -962,10 +1028,7 @@ function settingsForm(type, b, bookshelf) {
   const form = panel.querySelector("form");
   bindFolderPicker(form, folderConfig);
   const updateNaming = bindNamingField(form, app, b, inherited);
-  if (b) {
-    bindBookArt(form, b);
-    form.elements.author.placeholder = inherited.author;
-  }
+  if (b) bindBookArt(form, b);
   const source = panel.querySelector("[name=source]");
   const updateDestination = () => {
     for (const element of form.querySelectorAll(
@@ -1022,7 +1085,7 @@ function settingsForm(type, b, bookshelf) {
       for (const key of conversionFields) {
         const input = panel.querySelector("[name=" + key + "]");
         if (input.tagName === "SELECT") input.selectedIndex = 0;
-        else input.value = b && key === "genre" ? inherited.genre : "";
+        else input.value = bookTextDefaults[key] ?? "";
       }
       if (form.elements.copyFiles) form.elements.copyFiles.checked = true;
       if (form.elements.fastMode)
@@ -1143,6 +1206,16 @@ async function action(key, arg, element) {
     case "historyEdit":
       panel.close();
       return action("edit", arg);
+    case "existingOutput": {
+      const path = existingOutput(b);
+      if (path)
+        modal(
+          "Output already exists",
+          "<p>Bulk conversion skips this book because this file already exists.</p><p class=\"location\">" +
+            escapeText(path) + "</p>",
+        );
+      return;
+    }
     case "cover":
       openCoverPicker(b);
       return;
@@ -1218,7 +1291,10 @@ async function action(key, arg, element) {
       view = "library";
       group = arg;
       page = 0;
-      break;
+      render();
+      await refreshExisting();
+      refresh();
+      return;
     case "toggle":
       grid = !grid;
       page = 0;
@@ -1289,6 +1365,14 @@ async function action(key, arg, element) {
     case "removeJob":
       await removeJob(arg);
       return;
+    case "openOutputFolder": {
+      const job = jobs.find(
+        (entry) => entry.id === arg && entry.status === "Done",
+      );
+      if (job)
+        await invoke("open_output_folder", { output: job.output || job.path });
+      return;
+    }
     case "clearJobs":
       clearFinished();
       return;
@@ -1332,6 +1416,7 @@ document.addEventListener("change", ({ target }) => {
     page = 0;
     render();
     $("#group")?.focus();
+    refreshExisting().then(refresh).catch((error) => notify(errorMessage(error)));
   }
   if (target.id === "filter") {
     filter = target.value;

@@ -41,21 +41,53 @@ async fn scan_book(root: String) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[derive(Default, serde::Serialize)]
+struct OutputCheck {
+    files: Vec<String>,
+    occupied: Vec<String>,
+}
+
 #[tauri::command]
-async fn existing_outputs(paths: Vec<String>) -> Result<Vec<String>, String> {
+async fn existing_outputs(paths: Vec<String>, strict: bool) -> Result<OutputCheck, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut existing = Vec::new();
+        let mut found = OutputCheck::default();
         for path in paths {
-            match std::path::Path::new(&path).try_exists() {
-                Ok(true) => existing.push(path),
-                Ok(false) => {}
+            match std::fs::metadata(&path) {
+                Ok(metadata) => {
+                    if metadata.is_file() {
+                        found.files.push(path.clone());
+                    }
+                    found.occupied.push(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound || !strict => {}
                 Err(error) => return Err(format!("Cannot check {path}: {error}")),
             }
         }
-        Ok(existing)
+        Ok(found)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn open_output_folder(output: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = engine::absolute_path(&output)?;
+        let folder = output.parent().ok_or("Could not find the output folder.")?;
+        if !folder.is_dir() {
+            return Err(format!(
+                "Output folder is unavailable: {}",
+                folder.display()
+            ));
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(folder)
+            .spawn()
+            .map_err(|error| format!("Could not open '{}': {error}", folder.display()))?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -168,6 +200,7 @@ fn main() {
             webart::search_covers,
             webart::import_cover,
             existing_outputs,
+            open_output_folder,
             convert,
             cancel_conversion,
             enqueue_jobs,

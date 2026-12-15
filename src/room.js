@@ -79,6 +79,7 @@ function useLibrary(id, project) {
   originalFolder = project.source;
   root = project.root;
   books = project.books;
+  existing.clear();
   for (const book of books)
     book.folderSource ??= Boolean(
       book.source && pathKey(book.source) === pathKey(book.folder),
@@ -293,23 +294,57 @@ function useSolo(book) {
   view = "book";
 }
 
-async function findExisting(paths) {
+async function findExisting(paths, strict = false) {
   const unique = [...new Set(paths.filter(Boolean))];
   const batches = [];
   for (let i = 0; i < unique.length; i += 250) {
     batches.push(
-      invoke("existing_outputs", { paths: unique.slice(i, i + 250) }),
+      invoke("existing_outputs", { paths: unique.slice(i, i + 250), strict }),
     );
   }
-  return new Set((await Promise.all(batches)).flat().map(pathKey));
+  const found = await Promise.all(batches);
+  return {
+    files: new Set(found.flatMap((batch) => batch.files.map(pathKey))),
+    occupied: new Set(found.flatMap((batch) => batch.occupied.map(pathKey))),
+  };
+}
+
+function updateExisting(paths, files) {
+  for (const path of paths) {
+    const key = pathKey(path);
+    if (files.has(key)) existing.add(key);
+    else existing.delete(key);
+  }
+}
+
+async function refreshBookOutputs(book) {
+  const paths = outputCandidates(book);
+  const { files } = await findExisting(paths);
+  if (books[book.id] !== book && solo !== book) return;
+  const checked = new Set(paths);
+  updateExisting(outputCandidates(book).filter((path) => checked.has(path)), files);
 }
 
 async function refreshExisting() {
   const check = ++existCheck;
-  const found = await findExisting(
-    [...books, ...(solo ? [solo] : [])].map(output),
+  const libraryBooks = books;
+  const paths = [...libraryBooks, ...(solo ? [solo] : [])].flatMap(
+    (book) => outputCandidates(book),
   );
-  if (check === existCheck) existing = found;
+  const { files } = await findExisting(paths);
+  if (check !== existCheck || libraryBooks !== books) return;
+  updateExisting(paths, files);
+  if (view === "library")
+    scanOutputMetadata(libraryBooks, check).catch((error) => notify(errorMessage(error)));
+}
+
+async function scanOutputMetadata(libraryBooks, check) {
+  // Keep visible and interactive reads ahead of the background scan.
+  for (const book of libraryBooks) {
+    if (check !== existCheck || view !== "library" || books !== libraryBooks) return;
+    if (!inspected.has(book) && outputCandidates(book).length)
+      await scheduleRead(book);
+  }
 }
 
 const isPending = (job) =>
@@ -361,6 +396,7 @@ async function review(
   replaceExisting = false,
 ) {
   const session = { list, mode, view, projectId: activeId };
+  const bulk = mode !== "singleReview";
   reviewing = session;
   if (!(await prepareReview(session))) return;
   const targeted = list.map((book) => {
@@ -368,32 +404,27 @@ async function review(
     const resolvedMode = engineMode(s.mode);
     const selection = chapterSelection(book);
     const path = output(book, destination, selection.files);
-    return { book, path, s, resolvedMode, selection };
+    const candidates = bulk ? outputCandidates(book, selection.files) : [];
+    return { book, path, s, resolvedMode, selection, candidates };
   });
-  const found = await findExisting(
-    targeted
-      .filter((item) => item.resolvedMode !== "update-in-place")
-      .map((item) => item.path),
+  const checkedPaths = targeted.flatMap(({ path, resolvedMode, candidates }) =>
+    resolvedMode === "update-in-place" ? candidates : [...candidates, path],
   );
+  const found = await findExisting(checkedPaths, true);
   if (
     reviewing !== session ||
     session.view !== view ||
     session.projectId !== activeId
   )
     return;
-  for (const { path, resolvedMode } of targeted) {
-    if (!path || resolvedMode === "update-in-place") continue;
-    const key = pathKey(path);
-    if (found.has(key)) existing.add(key);
-    else existing.delete(key);
-  }
+  updateExisting(checkedPaths.filter(Boolean), found.files);
   refresh();
   const taken = new Set(jobs.filter(isPending).map((job) => pathKey(job.path)));
   const sources = knownSourceKeys(list);
   const ready = [];
   const skipped = new Map();
   let hasExistingCollision = false;
-  for (const { book, path, s, resolvedMode, selection } of targeted) {
+  for (const { book, path, s, resolvedMode, selection, candidates } of targeted) {
     const key = pathKey(path);
     const passThroughProblem =
       resolvedMode === "pass-through" ? passThroughIssue(selection.files) : "";
@@ -401,7 +432,9 @@ async function review(
     if (!book.on) reason = "Excluded book";
     else if (mode === "review" && groupOf(book)?.disabled)
       reason = "Excluded bookshelf";
-    else if (book.history && mode !== "singleReview")
+    else if (candidates.some((candidate) => found.files.has(pathKey(candidate))))
+      reason = "Output already exists";
+    else if (book.history && bulk)
       reason = "Previously converted with LAABS";
     else if (readErrors.has(book)) reason = "Source unavailable or unreadable";
     else if (!selection.files.length) reason = "At least one source file is required";
@@ -419,9 +452,13 @@ async function review(
     else if (taken.has(key)) reason = "Duplicate output path";
     else if (resolvedMode !== "update-in-place" && sources.has(key))
       reason = "Output matches a known source file";
-    else if (resolvedMode !== "update-in-place" && found.has(key)) {
-      hasExistingCollision = true;
-      if (!replaceExisting) reason = "Output already exists";
+    else if (resolvedMode !== "update-in-place" && found.occupied.has(key)) {
+      if (bulk || !found.files.has(key))
+        reason = found.files.has(key) ? "Output already exists" : "Output path is occupied";
+      else {
+        hasExistingCollision = true;
+        if (!replaceExisting) reason = "Output already exists";
+      }
     }
     if (reason) {
       if (!skipped.has(reason)) skipped.set(reason, []);
@@ -445,7 +482,7 @@ async function review(
         excludedFiles: book.files.filter((file) => !included.has(file)),
         output: path,
         title: book.title,
-        author: s.author || book.author,
+        author: s.author,
         genre: s.genre,
         clearGenre: book.over?.genre === "",
         narrator: book.narrator ?? book.tags?.narrator ?? "",
@@ -464,7 +501,7 @@ async function review(
         strategy: engineStrategy(s.strategy),
         workerLimit: engineWorkerLimit(s.workerLimit),
         overwriteExisting:
-          resolvedMode !== "update-in-place" && Boolean(replaceExisting),
+          !bulk && resolvedMode !== "update-in-place" && Boolean(replaceExisting),
         sourceFolder: book.folderSource ? book.folder : null,
         chapterPlan: resolvedMode === "update-in-place" ? null : selection.chapterPlan,
         embeddedTitles: selection.embeddedTitles,
@@ -492,7 +529,7 @@ async function review(
     "Review conversion",
     `<h2>${ready.length} ready · ${targeted.length - ready.length} skipped</h2>` +
       (hasOutputJobs ? folderPicker(picker) : "") +
-      (hasExistingCollision || replaceExisting
+      (!bulk && (hasExistingCollision || replaceExisting)
         ? check(
             "replaceExisting",
             "Replace existing output files (never overwrites source audio)",
@@ -577,39 +614,52 @@ async function review(
   form.elements.replaceExisting?.addEventListener("change", recheck);
 }
 
+function queueGroups() {
+  const groups = { Running: [], Queued: [], Finished: [] };
+  for (const job of jobs) {
+    if (job.status === "Queued") groups.Queued.push(job);
+    else if (isPending(job)) groups.Running.push(job);
+    else groups.Finished.push(job);
+  }
+  return groups;
+}
+
+function queueCounts() {
+  return Object.entries(queueGroups())
+    .map(([label, entries]) => `<li><span>${label}</span> <span>${entries.length}</span></li>`)
+    .join("");
+}
+
 function queueView() {
-  const waiting = jobs.filter((job) => job.status === "Queued").length;
-  const active = jobs.filter(
-    (job) => job.status === "Converting" || job.status === "Cancelling",
-  ).length;
-  const finished = jobs.some((job) => !isPending(job));
-  const summary = [
-    active ? count(active, "active") : "",
-    waiting ? count(waiting, "book") + " waiting" : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return `<header><div><h1>Conversion queue</h1>${summary ? "<p>" + summary + "</p>" : ""}</div>
-    <div class="line">${waiting ? button("startQueue", "Start conversion", "next", "primary") : ""}${finished ? button("clearJobs", "Clear finished") : ""}</div></header>
-    ${
-      jobs.length
-        ? jobs
-            .map(
-              (
-                job,
-              ) => `<article class="queue-job" data-job="${job.id}"><div class="line"><h2>${escapeText(job.title)}</h2><span class="badge" data-state="${job.status}">${job.status}</span></div>
-      ${queueEngineBadges(job)}
-      <p class="location">${escapeText(job.path)}</p>
-      ${job.status === "Converting" || job.status === "Cancelling" ? `<div class="line"><progress max="100" value="${job.progress}" aria-label="Conversion progress"></progress><span class="progress-value">${Math.round(job.progress)}%</span>${job.status === "Converting" ? button("cancelJob:" + job.id, "Cancel") : ""}</div>` : ""}
-      ${job.status === "Queued" ? button("removeJob:" + job.id, job.dispatched ? "Cancel" : "Remove") : ""}
-      ${job.error ? '<p class="form-error">' + escapeText(job.error) + "</p>" : ""}</article>`,
-            )
-            .join("")
-        : '<div class="empty"><h2>No queued books</h2><p>Review a book or library to add conversions here.</p><div class="actions">' +
-          button("library", "Open library", "library") +
-          button("book", "Single book", "book") +
-          "</div></div>"
-    }`;
+  const groups = queueGroups();
+  return `<header><h1>Conversion queue</h1></header>
+    ${queueSection("Running", groups.Running, "No running jobs.")}
+    ${queueSection("Queued", groups.Queued, "No queued jobs.",
+      groups.Queued.some((job) => !job.dispatched)
+        ? button("startQueue", "Start conversion", "next", "primary") : "")}
+    ${queueSection("Finished", groups.Finished, "No finished jobs.",
+      groups.Finished.length ? button("clearJobs", "Clear finished") : "")}`;
+}
+
+function queueSection(label, entries, empty, action = "") {
+  return `<section class="queue-section" aria-label="${label}">
+    <div class="line queue-section-heading"><h2>${label}</h2>${action}</div>
+    ${entries.length ? entries.map(queueJobRow).join("") : `<p class="queue-empty">${empty}</p>`}
+  </section>`;
+}
+
+function queueJobRow(job) {
+  const running = job.status === "Converting" || job.status === "Cancelling";
+  const status = job.status === "Queued" && job.removing ? "Cancelling" : job.status;
+  return `<article class="queue-job" data-job="${job.id}">
+    <div class="line"><h3>${escapeText(job.title)}</h3><span class="badge" data-state="${status}">${status}</span></div>
+    ${queueEngineBadges(job)}
+    <p class="location">${escapeText(job.output || job.path)}</p>
+    ${running ? `<div class="line"><progress max="100" value="${job.progress}" aria-label="Conversion progress"></progress><span class="progress-value">${Math.round(job.progress)}%</span>${job.status === "Converting" ? button("cancelJob:" + job.id, "Cancel") : ""}</div>` : ""}
+    ${status === "Queued" ? button("removeJob:" + job.id, job.dispatched ? "Cancel" : "Remove") : ""}
+    ${job.status === "Done" ? button("openOutputFolder:" + job.id, "Open output folder", "folder") : ""}
+    ${job.error ? '<p class="form-error">' + escapeText(job.error) + "</p>" : ""}
+  </article>`;
 }
 
 function queueEngineBadges(job) {
@@ -633,11 +683,8 @@ function renderQueue() {
     render();
     return;
   }
-  const queueButton = document.querySelector('nav [data-do="queue"]');
-  const pending = jobs.filter(isPending).length;
-  if (queueButton)
-    queueButton.innerHTML =
-      icon("queue") + (pending ? "Queue · " + pending : "Queue");
+  const counts = document.querySelector(".queue-counts");
+  if (counts) counts.innerHTML = queueCounts();
   if (view === "library") refresh();
 }
 
@@ -696,7 +743,8 @@ function onJobUpdate(update) {
   }
   if (update.error) job.error = update.error;
   if (update.status === "Done") {
-    existing.add(pathKey(update.output || job.path));
+    job.output = update.output || job.path;
+    if (job.request.mode !== "update-in-place") existing.add(pathKey(job.output));
     void refreshCompletedBookHistory(job);
   }
   if (statusChanged) {
@@ -770,7 +818,7 @@ async function cancelCurrent() {
 
 async function removeJob(id) {
   const index = jobs.findIndex(
-    (job) => job.id === id && job.status === "Queued",
+    (job) => job.id === id && job.status === "Queued" && !job.removing,
   );
   if (index < 0) return;
   const job = jobs[index];
@@ -779,21 +827,15 @@ async function removeJob(id) {
     renderQueue();
     return;
   }
-  job.status = "Cancelling";
+  job.removing = true;
   renderQueue();
   try {
     const cancelled = await invoke("cancel_job", { jobId: id });
-    if (!cancelled && job.status === "Cancelling") {
-      job.status = "Queued";
-      renderQueue();
+    if (!cancelled && job.status === "Queued")
       notify("This queued conversion is no longer active.");
-    }
-  } catch (error) {
-    if (job.status === "Cancelling") {
-      job.status = "Queued";
-      renderQueue();
-    }
-    throw error;
+  } finally {
+    job.removing = false;
+    if (job.status === "Queued") renderQueue();
   }
 }
 

@@ -128,7 +128,7 @@
 
   function namingField(value, app) {
     const current = value ?? (app ? "{author}/{title}" : "");
-    return `<div class="naming-field"><label>File name and folder template<input name="pattern" value="${escapeHtml(current)}" placeholder="{author}/{author}-{title}" spellcheck="false" autocomplete="off" aria-describedby="namingPreview"></label><div class="naming-tools"><button type="button" class="naming-help-button" data-naming-help aria-haspopup="dialog">Available tokens</button><output id="namingPreview" data-naming-preview aria-live="polite"></output></div></div>`;
+    return `<div class="naming-field"><label>File name and folder template<input name="pattern" value="${escapeHtml(current)}" spellcheck="false" autocomplete="off" aria-describedby="namingPreview"></label><div class="naming-tools"><button type="button" class="naming-help-button" data-naming-help aria-haspopup="dialog" aria-label="Available tokens" title="Available tokens"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 4H7a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h1m8-16h1a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-1"/></svg></button><output id="namingPreview" data-naming-preview aria-live="polite"></output></div></div>`;
   }
 
   function bindNamingField(form, app, book, inherited = {}) {
@@ -149,7 +149,7 @@
     const previewSettings = (format) => {
       const next = { format };
       for (const name of ["author", "genre"])
-        next[name] = book && name === "genre"
+        next[name] = book
           ? inputValue(name)
           : inputValue(name) || (!app && inherited[name]) ||
             sampleBook[name] || sampleBook.tags?.[name] || "";
@@ -159,7 +159,7 @@
     };
 
     const update = () => {
-      const pattern = input.value.trim() || inherited.pattern || "{author}/{title}";
+      const pattern = book ? input.value : input.value.trim() || inherited.pattern || "{author}/{title}";
       const mode = resolvedChoice("mode", "Convert");
       const files = book && mode === "Pass-through" ? chapterSelection(book).files : [];
       const format = files.length

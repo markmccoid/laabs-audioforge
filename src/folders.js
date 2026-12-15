@@ -135,14 +135,8 @@ async function changeFinalPath(select) {
   $("#finalPath").innerHTML = finalPathPicker(book);
   $("#finalDestination").focus({ preventScroll: true });
   if (!editing) return;
-  const destination = output(book);
   await saveLibrary();
-  if (!destination) return;
-  const found = await findExisting([destination]);
-  if (books[book.id] !== book || output(book) !== destination) return;
-  const key = pathKey(destination);
-  if (found.has(key)) existing.add(key);
-  else existing.delete(key);
+  await refreshBookOutputs(book);
   refresh();
 }
 

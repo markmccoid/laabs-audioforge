@@ -46,7 +46,8 @@ svg {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   border-radius: var(--radius);
@@ -54,7 +55,8 @@ select {
   min-width: 0;
 }
 input,
-select {
+select,
+textarea {
   color: var(--color);
   background: var(--input-bg);
   border: 1px solid var(--input-border);
@@ -62,7 +64,8 @@ select {
   transition: border-color 0.12s, background-color 0.12s;
 }
 input:hover:not(:disabled),
-select:hover:not(:disabled) {
+select:hover:not(:disabled),
+textarea:hover:not(:disabled) {
   border-color: var(--input-border-hover);
 }
 input::placeholder {
@@ -612,9 +615,13 @@ form label:not(.check) {
   font-weight: 600;
 }
 form input,
-form select {
+form select,
+form textarea {
   width: 100%;
   font-weight: 400;
+}
+form textarea {
+  resize: vertical;
 }
 form footer {
   padding: 8px 0 0;

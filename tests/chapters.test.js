@@ -29,7 +29,7 @@ test("review and queue use the previewed metadata path and the edited chapter la
   const json = await vm.runInContext(`
     (async () => {
       prepareReview = async () => true;
-      findExisting = async () => new Set();
+      invoke = async () => ({ files: [], occupied: [] });
       refresh = () => {};
       globalThis.readErrors = new WeakMap();
       globalThis.folderPicker = () => "";
@@ -63,7 +63,56 @@ test("review and queue use the previewed metadata path and the edited chapter la
   assert.deepEqual(job.request.chapterPlan, [{ title: "Part One", fileIndices: [0, 1] }]);
 });
 
-test("book settings prefill the inherited genre and save edits or a cleared genre", async () => {
+test("All Books detects shelf outputs and keeps them out of bulk conversions", async () => {
+  const context = appContext();
+  const result = await vm.runInContext(`
+    (async () => {
+      prepareReview = async () => true;
+      refresh = () => {};
+      globalThis.readErrors = new WeakMap();
+      globalThis.folderPicker = () => "";
+      globalThis.bindFolderPicker = () => {};
+      globalThis.bookFileLabel = () => "";
+      cover = () => "";
+      let reviewHtml, submit;
+      modal = (_, html, save) => { reviewHtml = html; submit = save; };
+      groups = [
+        { name: "Fiction", destination: "D:/fiction", pattern: "{author}/{title}" },
+        { name: "History", destination: "E:/history", pattern: "{title}/{title}", format: "MP3" },
+      ];
+      books = ["Novel", "Biography", "Essay"].map((title, id) => {
+        const book = newBook({ title, files: ["C:/input/" + title + ".mp3"], folder: "C:/input" }, id);
+        book.group = id === 0 ? "Fiction" : "History";
+        book.tags = { author: "Author" };
+        return book;
+      });
+      books[0].history = {};
+      books[0].over = { destination: "D:/custom", pattern: "Custom - {title}" };
+      const disk = ["D:/fiction/Author/Novel.m4b", "E:/history/Biography/Biography.mp3"];
+      invoke = async (_, { paths }) => {
+        const files = paths.filter((path) => disk.includes(path));
+        return { files, occupied: files };
+      };
+      await refreshExisting();
+      const allBooks = results();
+      filter = "Exists";
+      const matches = filteredBooks().map((book) => book.title);
+      delete books[0].history;
+      await review(books, "review", "F:/alternate");
+      submit({ destination: "F:/alternate" });
+      return JSON.stringify({ allBooks, matches, reviewHtml, queued: jobs.map((job) => job.title) });
+    })()
+  `, context);
+  const { allBooks, matches, reviewHtml, queued } = JSON.parse(result);
+  assert.match(allBooks, /LAABS/);
+  assert.equal((allBooks.match(/>Output exists</g) || []).length, 2);
+  assert.deepEqual(matches, ["Novel", "Biography"]);
+  assert.match(reviewHtml, /1 ready.*2 skipped/);
+  assert.match(reviewHtml, /Output already exists/);
+  assert.deepEqual(queued, ["Essay"]);
+});
+
+test("Book Details prefills inherited text and saves edited metadata and naming", async () => {
   const context = appContext();
   const result = await vm.runInContext(`
     (async () => {
@@ -77,25 +126,54 @@ test("book settings prefill the inherited genre and save edits or a cleared genr
       globalThis.bindFolderPicker = globalThis.bindBookArt = globalThis.applyBookArt = () => {};
       bindNamingField = () => () => {};
       refreshExisting = async () => {};
-      let html, save;
-      modal = (_, body, submit) => { html = body; save = submit; };
+      let heading, html, save;
+      modal = (title, body, submit) => { heading = title; html = body; save = submit; };
       const book = newBook({ title: "Sample", files: ["D:/Sample.mp3"] }, -1);
-      book.tags = { genre: "Fiction; Horror" };
+      book.tags = { author: "Source Author", genre: "Fiction; Horror" };
+      Object.assign(prefs, { destination: "D:/Output", pattern: "{author}/{title}" });
       settingsForm("book", book);
-      const prefilled = html.includes('name="genre" value="Fiction; Horror"');
-      const saveGenre = (genre) => save({ title: "Sample", narrator: "", year: "", genre });
-      await saveGenre("Fiction; Horror");
-      const stillInherited = !Object.hasOwn(book.over, "genre");
-      await saveGenre("Horror; Suspense");
+      const initialHtml = html;
+      const data = {
+        title: "Sample", narrator: "", year: "", author: "Source Author",
+        genre: "Fiction; Horror", pattern: "{author}/{title}",
+      };
+      await save(data);
+      const stillInherited = Object.keys(book.over).length === 0;
+      const description = "First line\\nSecond <line>";
+      await save({ ...data, author: "Edited Author", genre: "Horror; Suspense",
+        pattern: "{author} - {title}", description });
       const edited = settings(book).genre;
-      await saveGenre("");
-      const cleared = settings(book).genre;
+      const path = output(book);
       settingsForm("book", book);
-      const reopensBlank = html.includes('name="genre" value=""');
-      return [prefilled, stillInherited, edited, cleared, reopensBlank];
+      const editedHtml = html;
+      let emptyTemplateError;
+      try {
+        await save({ ...data, pattern: "" });
+      } catch (error) {
+        emptyTemplateError = error.message;
+      }
+      await save({ ...data, author: "", genre: "" });
+      settingsForm("book", book);
+      return JSON.stringify({ heading, initialHtml, stillInherited, edited, path, editedHtml,
+        emptyTemplateError, clearedPath: output(book), clearedHtml: html });
     })()
   `, context);
-  assert.deepEqual(Array.from(result), [true, true, "Horror; Suspense", "", true]);
+  const { heading, initialHtml, stillInherited, edited, path, editedHtml,
+    emptyTemplateError, clearedPath, clearedHtml } = JSON.parse(result);
+  assert.equal(heading, "Book Details");
+  assert.match(initialHtml, /name="author" value="Source Author"/);
+  assert.match(initialHtml, /name="genre" value="Fiction; Horror"/);
+  assert.match(initialHtml, /name="pattern" value="\{author\}\/\{title\}"/);
+  assert.match(initialHtml, /title="Available tokens"><svg/);
+  assert.ok(stillInherited);
+  assert.equal(edited, "Horror; Suspense");
+  assert.equal(path, "D:/Output/Edited Author - Sample.m4b");
+  assert.match(editedHtml, /name="pattern" value="\{author\} - \{title\}"/);
+  assert.match(editedHtml, /<textarea[^>]*>\nFirst line\nSecond &lt;line&gt;<\/textarea>/);
+  assert.equal(emptyTemplateError, "Enter a naming template.");
+  assert.equal(clearedPath, "D:/Output/Sample.m4b");
+  assert.match(clearedHtml, /name="author" value=""/);
+  assert.match(clearedHtml, /name="genre" value=""/);
 });
 
 test("reverting an embedded title remains possible after an in-place rename", () => {

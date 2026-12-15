@@ -16,6 +16,21 @@ body[data-design="fieldguide"] .brand {
   text-align: left;
   overflow-wrap: anywhere;
 }
+.queue-counts {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 0 38px;
+  width: 100%;
+  color: var(--sidebar-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.queue-counts li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 3px;
+}
 .welcome {
   position: relative;
   display: flex;
@@ -190,12 +205,27 @@ body[data-design="fieldguide"] main {
   color: var(--danger-fg);
   margin: 0;
 }
+.queue-section + .queue-section {
+  margin-top: 24px;
+}
+.queue-section-heading {
+  margin-bottom: 8px;
+}
+.queue-section-heading h2,
+.queue-empty {
+  margin: 0;
+}
+.queue-empty {
+  padding: 10px 0;
+  color: var(--sub);
+}
 .queue-job {
   padding: 18px 22px;
   margin-bottom: 12px;
 }
-.queue-job h2 {
+.queue-job h3 {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .queue-job .location {
   margin: 8px 0 12px;
@@ -203,7 +233,7 @@ body[data-design="fieldguide"] main {
 .queue-job .line {
   justify-content: start;
 }
-.queue-job h2,
+.queue-job h3,
 .queue-job progress {
   flex: 1;
 }
@@ -250,7 +280,13 @@ dialog details p {
   gap: 9px;
   margin-top: 4px;
 }
-.shelf-controls .badge {
+.book-statuses {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.shelf-controls .book-statuses {
   margin-right: auto;
 }
 .shelf-controls input,
@@ -509,5 +545,64 @@ dialog form > footer {
   .tool-warning {
     align-items: start;
     flex-direction: column;
+  }
+}
+
+.book-details,
+.book-settings {
+  display: grid;
+  align-items: start;
+  gap: 18px;
+  min-width: 0;
+}
+.book-details {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 24px;
+}
+.book-settings {
+  background: var(--surface-nested);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+.book-details .settings-fields {
+  gap: 12px;
+  min-width: 0;
+}
+.book-details h3 {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 16px;
+}
+.book-settings section + section {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.book-settings .settings-fields > :is(label, .check),
+.book-details label:has([name="title"]) {
+  grid-column: 1 / -1;
+}
+.book-details :is(label, select, input, .setting-field, .cover-field > div) {
+  min-width: 0;
+}
+.book-details select {
+  text-overflow: ellipsis;
+}
+.book-details .actions {
+  flex-wrap: wrap;
+}
+.book-details textarea {
+  min-height: 120px;
+}
+.book-settings .advanced-audio {
+  background: var(--surface);
+}
+@media (max-width: 900px) {
+  .book-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 500px) {
+  .book-details .cover-field {
+    flex-wrap: wrap;
   }
 }

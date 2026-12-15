@@ -86,19 +86,7 @@ async function inspectSource(book) {
     const image = await invoke("preview_cover", { path: book.coverPath });
     customArt.set(book, image);
   }
-  const destination = output(book);
-  if (destination && books[book.id] === book) {
-    const key = pathKey(destination);
-    try {
-      const found = await findExisting([destination]);
-      if (output(book) === destination) {
-        if (found.has(key)) existing.add(key);
-        else existing.delete(key);
-      }
-    } catch {
-      // Review rechecks destinations and reports inaccessible drives.
-    }
-  }
+  await refreshBookOutputs(book).catch(() => {});
 }
 
 function showDetails(book) {
@@ -240,16 +228,7 @@ function bookArtFields(book) {
     <input type="hidden" name="coverPath" value="${escapeText(book.coverPath)}">
     <p class="cover-name"></p>
     <div class="actions"><button type="button" class="replace-art">Choose image…</button><button type="button" class="restore-art">Restore original</button></div>
-    </div></section>` +
-    (book.companions?.length
-      ? check(
-          "copyFiles",
-          "Copy " +
-            count(book.companions.length, "companion file") +
-            " with this book",
-          book.copyFiles !== false,
-        )
-      : "")
+    </div></section>`
   );
 }
 
@@ -283,7 +262,7 @@ function bindBookArt(form, book) {
       image: image.hidden ? "" : image.src,
       query: [
         form.elements.title.value,
-        form.elements.author.value || settings(book).author,
+        form.elements.author.value.trim(),
       ]
         .filter(Boolean)
         .join(" "),
