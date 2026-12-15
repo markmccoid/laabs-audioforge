@@ -21,5 +21,8 @@ reqwest = { version = "0.12", default-features = false, features = ["native-tls"
 mp4ameta = "0.11"
 lofty = "0.22"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.dev]
 debug = 0

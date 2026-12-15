@@ -530,6 +530,9 @@ async function review(
     "Review conversion",
     `<h2>${ready.length} ready · ${targeted.length - ready.length} skipped</h2>` +
       (hasOutputJobs ? folderPicker(picker) : "") +
+      (!bulk && hasOutputJobs
+        ? outputRootLink(list[0], destination || picker.inherited)
+        : "") +
       (!bulk && (hasExistingCollision || replaceExisting)
         ? check(
             "replaceExisting",
@@ -751,6 +754,9 @@ function onJobUpdate(update) {
   }
   if (statusChanged) {
     renderQueue();
+    const book = view === "book" ? current() : null;
+    if (job.status === "Done" && book && job.key === bookKey(book))
+      render();
     return;
   }
   const row = document.querySelector('[data-job="' + job.id + '"]');

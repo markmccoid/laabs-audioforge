@@ -20,6 +20,7 @@ function appContext() {
   load("naming.js");
   load("app.js");
   load("chapters.js");
+  load("folders.js");
   vm.runInContext("render = notify = () => {}", context);
   load("room.js");
   return context;
@@ -64,11 +65,41 @@ test("review and queue use the previewed metadata path and the edited chapter la
   const { path, reviewHtml, job, dispatched } = JSON.parse(json);
   assert.equal(path, "D:/samplebooks/Edited author/Edited author-Sample.m4b");
   assert.ok(reviewHtml.includes(path));
+  assert.ok(reviewHtml.includes('data-do="openFolder:D:/samplebooks"'));
   assert.equal(job.request.output, path);
   assert.deepEqual(job.request.files, ["D:/Sources/2.mp3", "D:/Sources/10.mp3"]);
   assert.deepEqual(job.request.excludedFiles, ["D:/Sources/Credits.mp3"]);
   assert.deepEqual(job.request.chapterPlan, [{ title: "Part One", fileIndices: [0, 1] }]);
   assert.deepEqual(dispatched, [{ jobId: job.id, request: job.request }]);
+});
+
+test("book editor exposes source, Google search, and confirmed output locations", () => {
+  const context = appContext();
+  const { pending, converted, besideSource, detected } = JSON.parse(vm.runInContext(`
+    (() => {
+      cover = chapterOverview = () => "";
+      globalThis.showDetails = globalThis.historyPanel = globalThis.companionList = () => "";
+      const folder = "D:/Source & Audio";
+      const book = newBook({ title: "A Book: Part 2", files: [folder + "/01.mp3"], folder }, -1);
+      solo = book;
+      prefs.destination = "D:/Output";
+      book.over.author = "One & Two";
+      const pending = editor();
+      existing.add(pathKey(output(book)));
+      const detected = editor();
+      book.history = { outputPath: "D:/Original Output/A Book.m4b" };
+      const converted = editor();
+      book.over.destination = SOURCE_FOLDER;
+      return JSON.stringify({ pending, converted, besideSource: finalPathPicker(book), detected });
+    })()
+  `, context));
+  assert.match(pending, /data-do="openFolder:D:\/Source &amp; Audio"/);
+  assert.match(pending, /data-do="searchGoogle:One &amp; Two A Book: Part 2"/);
+  assert.match(pending, /data-do="openFolder:D:\/Output"/);
+  assert.doesNotMatch(pending, /openBookOutput/);
+  assert.match(detected, /data-do="openBookOutput:D:\/Output\/One &amp; Two\/A Book/);
+  assert.match(converted, /data-do="openBookOutput:D:\/Original Output\/A Book\.m4b"/);
+  assert.match(besideSource, /data-do="openFolder:D:\/Source &amp; Audio"/);
 });
 
 test("queue dispatches books added while an automatic submission is in flight", async () => {
@@ -192,6 +223,41 @@ test("Needs conversion finds books to retry across shelves and bulk review skips
   assert.match(reviewHtml, /Hidden book/);
   assert.ok(wasWaiting);
   assert.deepEqual(dispatched, ["Essay"]);
+});
+
+test("All visible groups conversion results in separate grid and list sections by default", () => {
+  const context = appContext();
+  const result = vm.runInContext(`
+    (() => {
+      activeId = "test-library";
+      filter = "All statuses";
+      globalThis.readErrors = new WeakMap();
+      globalThis.bookFileLabel = () => "";
+      cover = () => "";
+      books = ["First converted", ...Array.from({ length: 19 }, (_, i) => "Pending " + i),
+        "Second converted"].map((title, id) => newBook({ title,
+          files: ["C:/input/" + title + ".mp3"], folder: "C:/input" }, id));
+      books[0].history = {};
+      books[20].history = {};
+      const firstPage = libraryView();
+      page = 1;
+      const secondPage = results();
+      grid = false;
+      const list = results();
+      prefs.groupByConversion = false;
+      const ungrouped = results();
+      return JSON.stringify({ firstPage, secondPage, list, ungrouped });
+    })()
+  `, context);
+  const { firstPage, secondPage, list, ungrouped } = JSON.parse(result);
+  assert.match(firstPage, /id="groupByConversion" checked/);
+  assert.match(firstPage, /<h2>Needs conversion<\/h2>[\s\S]*Pending 18[\s\S]*<\/section><section[^>]*><h2>Converted<\/h2>[\s\S]*First converted/);
+  assert.doesNotMatch(firstPage, /Second converted/);
+  assert.match(secondPage, /<h2>Converted<\/h2>[\s\S]*Second converted/);
+  assert.doesNotMatch(secondPage, /<h2>Needs conversion<\/h2>/);
+  assert.equal((list.match(/class="table"/g) || []).length, 2);
+  assert.doesNotMatch(ungrouped, /class="conversion-bucket"/);
+  assert.ok(ungrouped.indexOf("First converted") < ungrouped.indexOf("Pending 0"));
 });
 
 test("Book Details prefills inherited text and saves edited metadata and naming", async () => {

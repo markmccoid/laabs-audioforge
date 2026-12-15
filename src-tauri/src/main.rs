@@ -70,24 +70,77 @@ async fn existing_outputs(paths: Vec<String>, strict: bool) -> Result<OutputChec
 }
 
 #[tauri::command]
+async fn open_folder(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_in_explorer(&engine::absolute_path(&path)?)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn open_output_folder(output: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let output = engine::absolute_path(&output)?;
         let folder = output.parent().ok_or("Could not find the output folder.")?;
-        if !folder.is_dir() {
-            return Err(format!(
-                "Output folder is unavailable: {}",
-                folder.display()
-            ));
-        }
-        std::process::Command::new("explorer.exe")
-            .arg(folder)
-            .spawn()
-            .map_err(|error| format!("Could not open '{}': {error}", folder.display()))?;
-        Ok(())
+        open_in_explorer(folder)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn open_in_explorer(folder: &std::path::Path) -> Result<(), String> {
+    if !folder.is_dir() {
+        return Err(format!("Folder is unavailable: {}", folder.display()));
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(folder)
+        .spawn()
+        .map_err(|error| format!("Could not open '{}': {error}", folder.display()))?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn search_google(query: String) -> Result<(), String> {
+    if query.trim().is_empty() {
+        return Err("Enter a title or author to search.".into());
+    }
+    let url = reqwest::Url::parse_with_params("https://www.google.com/search", &[("q", query)])
+        .map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || open_browser(url.as_str()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[cfg(windows)]
+fn open_browser(url: &str) -> Result<(), String> {
+    use std::ptr::null;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    // The URL is a null-terminated buffer that stays live for the call.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            null(),
+            url.as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result as isize <= 32 {
+        return Err(format!(
+            "Could not open the default browser (code {}).",
+            result as isize
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_browser(_: &str) -> Result<(), String> {
+    Err("Opening a browser is supported on Windows.".into())
 }
 
 #[tauri::command]
@@ -200,7 +253,9 @@ fn main() {
             webart::search_covers,
             webart::import_cover,
             existing_outputs,
+            open_folder,
             open_output_folder,
+            search_google,
             convert,
             cancel_conversion,
             enqueue_jobs,

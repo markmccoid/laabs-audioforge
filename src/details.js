@@ -171,8 +171,6 @@ function historyPanel(book) {
         .filter(Boolean)
         .join(" · "),
     ) +
-    "</p><small>RECORDED OUTPUT</small><p>" +
-    escapeText(history.outputPath) +
     "</p><p>Bulk conversion skips this book. Review it individually to convert it again.</p>" +
     button("clearMarker:" + book.id, "Clear LAABS badge") +
     "</section>"

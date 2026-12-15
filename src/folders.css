@@ -35,6 +35,43 @@
   color: var(--sub);
 }
 
+.book-location {
+  margin-top: 12px;
+}
+
+.book-location small {
+  display: block;
+}
+
+button.text-link {
+  display: inline-flex;
+  width: auto;
+  justify-content: start;
+  align-items: baseline;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+  text-align: left;
+  text-decoration: underline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+button.text-link:hover:not(:disabled) {
+  background: var(--light);
+}
+
+.text-link svg {
+  align-self: start;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+}
+
 .saved-output-folders {
   min-width: 0;
   margin: 0;

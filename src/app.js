@@ -62,6 +62,7 @@ const DEFAULTS = {
   manualSampleRate: "22050",
   maxConcurrentConvert: "2",
   autoStartQueue: true,
+  groupByConversion: true,
   ffmpegDir: "",
   destination: "",
   pattern: "{Author}/{Title}",
@@ -234,6 +235,7 @@ const groupOf = (b) =>
 const groupNames = () => ["Unassigned", ...groups.map((g) => g.name)];
 const scope = () =>
   books.filter((b) => group === "All books" || group === b.group);
+const isAllVisible = () => filter !== NEEDS_CONVERSION && filter !== "Hidden";
 const bookDefaults = (b) => ({
   ...prefs,
   ...(b.id === -1 ? {} : library),
@@ -291,7 +293,7 @@ function output(b, override = "", files) {
 function resolveBookOutput(b, s, files) {
   const mode = engineMode(s.mode);
   if (mode === "update-in-place") return b.files[0] || "";
-  const folder = s.destination === SOURCE_FOLDER ? b.folder : s.destination;
+  const folder = outputRoot(b, s.destination);
   if (!folder) return "";
   if (mode === "pass-through") s.format = passThroughOutputFormat(files ?? chapterSelection(b).files);
   return resolveNamingPattern(folder, s.pattern, namingTokens(b, s));
@@ -514,7 +516,7 @@ function homeView() {
 function libraryView() {
   if (!activeId)
     return `<header><h1>Library</h1></header><div class="empty"><h2>Open an audiobook library</h2><p>Choose the folder that holds your books. AudioForge will scan it and save a library you can return to.</p>${button("open", "Open library folder", "folder", "primary")}${recent.length ? button("last", "Resume last library", "next") : ""}</div>`;
-  const libraryFilter = [NEEDS_CONVERSION, "Hidden"].includes(filter) ? filter : "All statuses";
+  const libraryFilter = isAllVisible() ? "All statuses" : filter;
   const viewButton = (value, label) =>
     `<button type="button" data-do="libraryFilter:${value}" aria-pressed="${libraryFilter === value}" class="${libraryFilter === value ? "primary" : ""}">${label}</button>`;
   return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></header>
@@ -522,6 +524,7 @@ function libraryView() {
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
     <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
     ${libraryFilter === "All statuses" ? `<select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "Unavailable", "Exists", "Excluded", "Queued", "Converting", "Cancelling", "Cancelled", "Failed", "Done"], filter)}</select>` : ""}
+    ${libraryFilter === "All statuses" ? `<label class="check"><input type="checkbox" id="groupByConversion" ${prefs.groupByConversion ? "checked" : ""}>Group by conversion status</label>` : ""}
     ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}${button("defaults", "Defaults", "settings")}</div><div id="results">${results()}</div>`;
 }
 
@@ -534,10 +537,14 @@ function filteredBooks() {
   );
 }
 
+function needsConversion(book) {
+  return !book.history && !existingOutput(book, true);
+}
+
 function matchesStatus(book) {
   if (filter === "Hidden") return Boolean(book.hidden);
   if (book.hidden) return false;
-  if (filter === NEEDS_CONVERSION) return !book.history && !existingOutput(book, true);
+  if (filter === NEEDS_CONVERSION) return needsConversion(book);
   if (filter === "All statuses") return true;
   if (filter === "Exists") return Boolean(existingOutput(book));
   if (filter === "LAABS") return Boolean(book.history);
@@ -549,10 +556,26 @@ function matchesStatus(book) {
 }
 
 function results() {
-  const matched = filteredBooks();
+  let matched = filteredBooks();
+  const grouped = prefs.groupByConversion && isAllVisible();
+  let needsCount = 0;
+  if (grouped) {
+    const needs = [];
+    const converted = [];
+    for (const book of matched)
+      (needsConversion(book) ? needs : converted).push(book);
+    needsCount = needs.length;
+    matched = needs.concat(converted);
+  }
   const size = grid ? 20 : 40;
   page = Math.max(0, Math.min(page, Math.ceil(matched.length / size) - 1));
-  const visible = matched.slice(page * size, (page + 1) * size);
+  const start = page * size;
+  const visible = matched.slice(start, start + size);
+  const split = Math.max(0, needsCount - start);
+  const collection = grouped
+    ? conversionBucket("pending", NEEDS_CONVERSION, visible.slice(0, split)) +
+      conversionBucket("converted", "Converted", visible.slice(split))
+    : bookCollection(visible);
   const selectionActions = filter === "Hidden"
     ? button("unhide", "Restore to library")
     : button("move", "Move") + button("off", "Exclude") + button("on", "Include") +
@@ -561,8 +584,19 @@ function results() {
     ${selected.size ? `<div class="selected">${selected.size} selected ${selectionActions}${button("clear", "Clear")}</div>` : ""}
     ${
       visible.length
-        ? `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
-    ${visible
+        ? `${collection}<footer><span>${start + 1}-${start + visible.length} of ${matched.length}</span>${page ? button("previous", "Previous") : ""}${start + size < matched.length ? button("next", "Next") : ""}</footer>`
+        : "<p>No books match this view.</p>"
+    }`;
+}
+
+function conversionBucket(kind, label, entries) {
+  if (!entries.length) return "";
+  return `<section class="conversion-bucket" data-conversion="${kind}" aria-label="${label}"><h2>${label}</h2>${bookCollection(entries)}</section>`;
+}
+
+function bookCollection(entries) {
+  return `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
+    ${entries
       .map((b) => {
         const state = status(b);
         const picker = `<input type="checkbox" aria-label="Select ${escapeText(b.title)}" data-pick="${b.id}" ${selected.has(b.id) ? "checked" : ""}>`;
@@ -589,9 +623,7 @@ function results() {
       })
       .join(
         "",
-      )}</div><footer><span>${page * size + 1}–${page * size + visible.length} of ${matched.length}</span>${page ? button("previous", "Previous") : ""}${(page + 1) * size < matched.length ? button("next", "Next") : ""}</footer>`
-        : "<p>No books match this view.</p>"
-    }`;
+      )}</div>`;
 }
 
 function editor() {
@@ -609,10 +641,25 @@ function editor() {
   const passThroughFormat = passThroughOutputFormat(selection.files);
   const passThroughProblem =
     resolvedMode === "pass-through" ? passThroughIssue(selection.files) : "";
+  const searchQuery = [s.author, b.title]
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join(" ");
+  const completed = jobs.findLast(
+    (job) => job.key === bookKey(b) && job.status === "Done",
+  );
+  const convertedOutput =
+    completed?.output || completed?.path || b.history?.outputPath || existingOutput(b);
+  const sourceLocation = b.folder
+    ? `<div class="book-location"><small>SOURCE LOCATION</small>${locationButton("openFolder", b.folder, b.folder, "Open source folder")}</div>`
+    : "";
+  const outputLocation = convertedOutput
+    ? `<div class="book-location"><small>OUTPUT LOCATION</small>${locationButton("openBookOutput", convertedOutput, convertedOutput, "Open converted output folder")}</div>`
+    : "";
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(selection.files.length, "source file")}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}</div></div>${historyPanel(b)}${companionList(b)}
+    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(selection.files.length, "source file")}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}${sourceLocation}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div>${historyPanel(b)}${companionList(b)}
     ${chapterOverview(b, selection.names)}</section>
-    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</section></div>`;
+    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${outputLocation}${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</section></div>`;
 }
 
 function sourceRows() {
@@ -1405,6 +1452,15 @@ async function action(key, arg, element) {
     case "removeJob":
       await removeJob(arg);
       return;
+    case "openFolder":
+      await invoke("open_folder", { path: arg });
+      return;
+    case "openBookOutput":
+      await invoke("open_output_folder", { output: arg });
+      return;
+    case "searchGoogle":
+      await invoke("search_google", { query: arg });
+      return;
     case "openOutputFolder": {
       const job = jobs.find(
         (entry) => entry.id === arg && entry.status === "Done",
@@ -1462,6 +1518,20 @@ document.addEventListener("change", ({ target }) => {
     filter = target.value;
     page = 0;
     refresh();
+  }
+  if (target.id === "groupByConversion") {
+    target.disabled = true;
+    updatePreferences({ ...prefs, groupByConversion: target.checked })
+      .then(() => {
+        page = 0;
+        refresh();
+      })
+      .catch((error) => {
+        target.checked = prefs.groupByConversion;
+        notify(errorMessage(error));
+      })
+      .finally(() => { target.disabled = false; });
+    return;
   }
   if (target.hasAttribute("data-pick")) {
     const id = Number(target.dataset.pick);

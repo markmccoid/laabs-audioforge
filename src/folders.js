@@ -107,6 +107,19 @@ function folderMenu({
   return { folders, options, title };
 }
 
+function outputRoot(book, destination) {
+  return destination === SOURCE_FOLDER ? book.folder : destination;
+}
+
+function locationButton(action, path, label, tooltip) {
+  return `<button type="button" class="text-link" data-do="${escapeText(action + ":" + path)}" title="${escapeText(tooltip || path)}">${icon("folder")}<span>${escapeText(label)}</span></button>`;
+}
+
+function outputRootLink(book, destination) {
+  const root = outputRoot(book, destination);
+  return root ? locationButton("openFolder", root, "Open output root") : "";
+}
+
 function finalPathPicker(book) {
   const { options, title } = folderMenu({
     destination: book.over.destination,
@@ -115,7 +128,8 @@ function finalPathPicker(book) {
   });
   return `<label for="finalDestination"><small>FINAL PATH</small></label>
     <select id="finalDestination" title="${escapeText(title)}" aria-describedby="finalOutput">${options}<option value="browse">Browse…</option></select>
-    <p id="finalOutput" aria-live="polite">${escapeText(output(book) || "Choose an output folder to continue.")}</p>`;
+    <p id="finalOutput" aria-live="polite">${escapeText(output(book) || "Choose an output folder to continue.")}</p>
+    ${outputRootLink(book, settings(book).destination)}`;
 }
 
 async function changeFinalPath(select) {

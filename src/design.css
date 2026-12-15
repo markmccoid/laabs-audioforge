@@ -277,6 +277,22 @@ p {
   gap: 8px;
   margin-bottom: 12px;
 }
+.conversion-bucket > h2 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+.conversion-bucket + .conversion-bucket {
+  margin-top: 24px;
+}
+.conversion-bucket[data-conversion="converted"] {
+  background: var(--light);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: clamp(12px, 2vw, 20px);
+}
+.conversion-bucket[data-conversion="converted"] > .table {
+  background: transparent;
+}
 .summary {
   margin: 15px 0;
   gap: 4px;
