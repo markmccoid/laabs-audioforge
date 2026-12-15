@@ -184,6 +184,7 @@ function historyPanel(book) {
 async function prepareReview(session) {
   const pending = session.list.filter(
     (b) =>
+      !b.hidden &&
       b.on &&
       !(session.mode === "review" && groupOf(b)?.disabled) &&
       !(b.history && session.mode !== "singleReview") &&

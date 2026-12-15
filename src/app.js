@@ -61,6 +61,7 @@ const DEFAULTS = {
   manualBitrate: "64",
   manualSampleRate: "22050",
   maxConcurrentConvert: "2",
+  autoStartQueue: true,
   ffmpegDir: "",
   destination: "",
   pattern: "{Author}/{Title}",
@@ -187,6 +188,7 @@ const AUDIO_EXTENSIONS = [
   "mp4",
 ];
 const SOURCE_FOLDER = "Source folder";
+const NEEDS_CONVERSION = "Needs conversion";
 
 let prefs = { ...DEFAULTS };
 let view = "home",
@@ -201,7 +203,7 @@ let activeId = "",
   recent = [];
 let group = "All books",
   query = "",
-  filter = "All statuses",
+  filter = NEEDS_CONVERSION,
   page = 0,
   grid = true;
 let sourceQuery = "",
@@ -295,12 +297,13 @@ function resolveBookOutput(b, s, files) {
   return resolveNamingPattern(folder, s.pattern, namingTokens(b, s));
 }
 
-function outputCandidates(book, files) {
+function outputCandidates(book, files, defaultsOnly = false) {
   const { destination, pattern, mode, format } = bookDefaults(book);
   const effective = settings(book);
   const sources = new Set(book.files.map(pathKey));
+  const defaults = { ...effective, destination, pattern, mode, format };
   const paths = [];
-  for (const s of [{ ...effective, destination, pattern, mode, format }, effective]) {
+  for (const s of defaultsOnly ? [defaults] : [defaults, effective]) {
     if (engineMode(s.mode) === "update-in-place") continue;
     const path = resolveBookOutput(book, s, files);
     if (path && !sources.has(pathKey(path))) paths.push(path);
@@ -308,8 +311,8 @@ function outputCandidates(book, files) {
   return paths;
 }
 
-function existingOutput(book, found = existing) {
-  return outputCandidates(book).find((path) => found.has(pathKey(path)));
+function existingOutput(book, defaultsOnly = false) {
+  return outputCandidates(book, undefined, defaultsOnly).find((path) => existing.has(pathKey(path)));
 }
 
 function passThroughOutputFormat(files) {
@@ -511,10 +514,14 @@ function homeView() {
 function libraryView() {
   if (!activeId)
     return `<header><h1>Library</h1></header><div class="empty"><h2>Open an audiobook library</h2><p>Choose the folder that holds your books. AudioForge will scan it and save a library you can return to.</p>${button("open", "Open library folder", "folder", "primary")}${recent.length ? button("last", "Resume last library", "next") : ""}</div>`;
-  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("review", "Review conversion", "next", "primary")}</div></header>
+  const libraryFilter = [NEEDS_CONVERSION, "Hidden"].includes(filter) ? filter : "All statuses";
+  const viewButton = (value, label) =>
+    `<button type="button" data-do="libraryFilter:${value}" aria-pressed="${libraryFilter === value}" class="${libraryFilter === value ? "primary" : ""}">${label}</button>`;
+  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></header>
+    <div class="library-filters" role="group" aria-label="Library view">${viewButton(NEEDS_CONVERSION, NEEDS_CONVERSION)}${viewButton("All statuses", "All visible")}${viewButton("Hidden", "Hidden")}</div>
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
     <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
-    <select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "Unavailable", "Exists", "Excluded", "Queued", "Converting", "Cancelled", "Failed", "Done"], filter)}</select>
+    ${libraryFilter === "All statuses" ? `<select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "Unavailable", "Exists", "Excluded", "Queued", "Converting", "Cancelling", "Cancelled", "Failed", "Done"], filter)}</select>` : ""}
     ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}${button("defaults", "Defaults", "settings")}</div><div id="results">${results()}</div>`;
 }
 
@@ -528,10 +535,17 @@ function filteredBooks() {
 }
 
 function matchesStatus(book) {
+  if (filter === "Hidden") return Boolean(book.hidden);
+  if (book.hidden) return false;
+  if (filter === NEEDS_CONVERSION) return !book.history && !existingOutput(book, true);
   if (filter === "All statuses") return true;
   if (filter === "Exists") return Boolean(existingOutput(book));
   if (filter === "LAABS") return Boolean(book.history);
-  return status(book) === filter && (filter !== "Ready" || !existingOutput(book));
+  const state = status(book);
+  if (filter === "Ready")
+    return ["Ready", "Cancelled", "Failed"].includes(state) &&
+      !groupOf(book)?.disabled && !existingOutput(book);
+  return state === filter;
 }
 
 function results() {
@@ -539,8 +553,12 @@ function results() {
   const size = grid ? 20 : 40;
   page = Math.max(0, Math.min(page, Math.ceil(matched.length / size) - 1));
   const visible = matched.slice(page * size, (page + 1) * size);
+  const selectionActions = filter === "Hidden"
+    ? button("unhide", "Restore to library")
+    : button("move", "Move") + button("off", "Exclude") + button("on", "Include") +
+      button("hide", "Hide") + button("checked", "Review selected");
   return `<div class="summary"><b>${count(matched.length, "book")}</b>${visible.length ? button("pickpage", "Select page") : ""}${button("groups", "Bookshelves")}${button("save", "Save library", "save")}${button("sources", "Source files", "folder")}</div>
-    ${selected.size ? `<div class="selected">${selected.size} selected ${button("move", "Move")}${button("off", "Exclude")}${button("on", "Include")}${button("checked", "Review selected")}${button("clear", "Clear")}</div>` : ""}
+    ${selected.size ? `<div class="selected">${selected.size} selected ${selectionActions}${button("clear", "Clear")}</div>` : ""}
     ${
       visible.length
         ? `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
@@ -562,7 +580,8 @@ function results() {
         const stateBadge = state === "LAABS" || (found && state === "Ready")
           ? ""
           : `<span class="badge" data-state="${state}">${state}</span>`;
-        const badges = `<div class="book-statuses">${historyBadge}${outputBadge}${stateBadge}</div>`;
+        const hiddenBadge = b.hidden ? `<span class="badge" data-state="Hidden">Hidden</span>` : "";
+        const badges = `<div class="book-statuses">${hiddenBadge}${historyBadge}${outputBadge}${stateBadge}</div>`;
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
         return grid
           ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badges}${picker}${edit}</div></article>`
@@ -806,7 +825,8 @@ function settingsForm(type, b, bookshelf) {
     : {};
   const credits =
     (app
-      ? select("theme", "Appearance", THEMES, normalizeTheme(prefs.theme))
+      ? select("theme", "Appearance", THEMES, normalizeTheme(prefs.theme)) +
+        check("autoStartQueue", "Auto-start queued conversions", prefs.autoStartQueue)
       : "") +
     field(
       "author",
@@ -830,7 +850,8 @@ function settingsForm(type, b, bookshelf) {
     : credits;
   const membership = b && b.id !== -1
     ? select("group", "Bookshelf", groupNames(), b.group) +
-      check("on", "Include in conversion", b.on)
+      check("on", "Include in conversion", b.on) +
+      check("hidden", "Hide from library", b.hidden)
     : "";
   const conversion =
     choice("format", "Output format", ["M4B", "MP3"]) +
@@ -980,6 +1001,7 @@ function settingsForm(type, b, bookshelf) {
         fastMode: Boolean(form.elements.fastMode?.checked),
         clearKeywordTags: Boolean(data.clearKeywordTags),
         maxConcurrentConvert: data.maxConcurrentConvert || "2",
+        autoStartQueue: Boolean(data.autoStartQueue),
         ffmpegDir: (data.ffmpegDir ?? "").trim(),
         folders: readFolders(form),
         resume: Boolean(data.resume),
@@ -990,6 +1012,7 @@ function settingsForm(type, b, bookshelf) {
       applyTheme(next.theme);
       await updatePreferences(next);
       await syncEngineConfig(next);
+      autoStartQueue();
       await checkMediaToolsWarning();
     } else {
       for (const key of conversionFields) delete target[key];
@@ -1019,6 +1042,9 @@ function settingsForm(type, b, bookshelf) {
         if (data.group) {
           b.group = data.group;
           b.on = Boolean(data.on);
+          const hidden = Boolean(data.hidden);
+          if (hidden !== Boolean(b.hidden)) selected.delete(b.id);
+          b.hidden = hidden;
         }
       }
       if (activeId && b?.id !== -1) await saveLibrary();
@@ -1295,6 +1321,13 @@ async function action(key, arg, element) {
       await refreshExisting();
       refresh();
       return;
+    case "libraryFilter":
+      filter = arg;
+      page = 0;
+      selected.clear();
+      render();
+      $(".library-filters [aria-pressed=true]")?.focus();
+      return;
     case "toggle":
       grid = !grid;
       page = 0;
@@ -1330,6 +1363,13 @@ async function action(key, arg, element) {
     case "on":
     case "off":
       for (const book of picked()) book.on = key === "on";
+      selected.clear();
+      refresh();
+      await saveLibrary();
+      return;
+    case "hide":
+    case "unhide":
+      for (const book of picked()) book.hidden = key === "hide";
       selected.clear();
       refresh();
       await saveLibrary();

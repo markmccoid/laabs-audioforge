@@ -9,6 +9,7 @@ function appContext() {
   const dialog = { addEventListener: noop, querySelector: () => ({ dataset: {}, elements: {} }) };
   const context = vm.createContext({
     crypto,
+    structuredClone,
     FormData: class { *[Symbol.iterator]() {} },
     window: {},
     document: { addEventListener: noop, querySelector: () => dialog },
@@ -29,7 +30,12 @@ test("review and queue use the previewed metadata path and the edited chapter la
   const json = await vm.runInContext(`
     (async () => {
       prepareReview = async () => true;
-      invoke = async () => ({ files: [], occupied: [] });
+      let dispatched;
+      const enqueued = new Promise((resolve) => { dispatched = resolve; });
+      invoke = async (command, args) => {
+        if (command === "enqueue_jobs") dispatched(args.jobs);
+        return { files: [], occupied: [] };
+      };
       refresh = () => {};
       globalThis.readErrors = new WeakMap();
       globalThis.folderPicker = () => "";
@@ -51,19 +57,50 @@ test("review and queue use the previewed metadata path and the edited chapter la
       };
       await review([book], "singleReview");
       submit({ destination: "" });
-      return JSON.stringify({ path: output(book), reviewHtml, job: jobs[0] });
+      return JSON.stringify({ path: output(book), reviewHtml, job: jobs[0],
+        dispatched: await enqueued });
     })()
   `, context);
-  const { path, reviewHtml, job } = JSON.parse(json);
+  const { path, reviewHtml, job, dispatched } = JSON.parse(json);
   assert.equal(path, "D:/samplebooks/Edited author/Edited author-Sample.m4b");
   assert.ok(reviewHtml.includes(path));
   assert.equal(job.request.output, path);
   assert.deepEqual(job.request.files, ["D:/Sources/2.mp3", "D:/Sources/10.mp3"]);
   assert.deepEqual(job.request.excludedFiles, ["D:/Sources/Credits.mp3"]);
   assert.deepEqual(job.request.chapterPlan, [{ title: "Part One", fileIndices: [0, 1] }]);
+  assert.deepEqual(dispatched, [{ jobId: job.id, request: job.request }]);
 });
 
-test("All Books detects shelf outputs and keeps them out of bulk conversions", async () => {
+test("queue dispatches books added while an automatic submission is in flight", async () => {
+  const context = appContext();
+  const batches = [];
+  context.recordBatch = (batch) => batches.push(Array.from(batch, (job) => job.jobId));
+  await vm.runInContext(`
+    (async () => {
+      let started, finish;
+      const firstStarted = new Promise((resolve) => { started = resolve; });
+      const firstSubmission = new Promise((resolve) => { finish = resolve; });
+      invoke = async (command, args) => {
+        if (command !== "enqueue_jobs") return;
+        recordBatch(args.jobs);
+        if (args.jobs[0].jobId === "first") {
+          started();
+          await firstSubmission;
+        }
+      };
+      jobs.push({ id: "first", status: "Queued", request: {} });
+      const dispatch = startQueue();
+      await firstStarted;
+      jobs.push({ id: "second", status: "Queued", request: {} });
+      autoStartQueue();
+      finish();
+      await dispatch;
+    })()
+  `, context);
+  assert.deepEqual(batches, [["first"], ["second"]]);
+});
+
+test("Needs conversion finds books to retry across shelves and bulk review skips hidden and converted books", async () => {
   const context = appContext();
   const result = await vm.runInContext(`
     (async () => {
@@ -73,43 +110,88 @@ test("All Books detects shelf outputs and keeps them out of bulk conversions", a
       globalThis.folderPicker = () => "";
       globalThis.bindFolderPicker = () => {};
       globalThis.bookFileLabel = () => "";
+      scanOutputMetadata = async () => {};
+      refreshCards = async () => {};
       cover = () => "";
       let reviewHtml, submit;
       modal = (_, html, save) => { reviewHtml = html; submit = save; };
+      prefs.autoStartQueue = false;
       groups = [
         { name: "Fiction", destination: "D:/fiction", pattern: "{author}/{title}" },
         { name: "History", destination: "E:/history", pattern: "{title}/{title}", format: "MP3" },
       ];
-      books = ["Novel", "Biography", "Essay"].map((title, id) => {
+      books = ["Novel", "Biography", "Essay", "Memoir", "Collection"].map((title, id) => {
         const book = newBook({ title, files: ["C:/input/" + title + ".mp3"], folder: "C:/input" }, id);
         book.group = id === 0 ? "Fiction" : "History";
         book.tags = { author: "Author" };
         return book;
       });
-      books[0].history = {};
+      activeId = "test-library";
+      books[3].history = {};
       books[0].over = { destination: "D:/custom", pattern: "Custom - {title}" };
+      jobs.push({ id: "cancelled", key: bookKey(books[2]), status: "Cancelled", request: {} });
       const disk = ["D:/fiction/Author/Novel.m4b", "E:/history/Biography/Biography.mp3"];
-      invoke = async (_, { paths }) => {
+      const dispatched = [];
+      let project;
+      invoke = async (command, args) => {
+        if (command === "configure_engine") return;
+        if (command === "save_project") { project = args.project; return; }
+        if (command === "enqueue_jobs") {
+          dispatched.push(...args.jobs.map((job) => job.request.title));
+          return;
+        }
+        const { paths } = args;
         const files = paths.filter((path) => disk.includes(path));
         return { files, occupied: files };
       };
       await refreshExisting();
+      selected.add(4);
+      await action("hide");
+      useLibrary(activeId, project);
+      await refreshExisting();
+      const needsConversion = filteredBooks().map((book) => book.title);
+      filter = "Ready";
+      const ready = filteredBooks().map((book) => book.title);
+      filter = "Cancelled";
+      const cancelled = filteredBooks().map((book) => book.title);
+      filter = "All statuses";
       const allBooks = results();
       filter = "Exists";
       const matches = filteredBooks().map((book) => book.title);
-      delete books[0].history;
       await review(books, "review", "F:/alternate");
       submit({ destination: "F:/alternate" });
-      return JSON.stringify({ allBooks, matches, reviewHtml, queued: jobs.map((job) => job.title) });
+      const wasWaiting = queueView().includes("Start conversion");
+      await startQueue();
+      filter = "Hidden";
+      const hidden = filteredBooks().map((book) => book.title);
+      selected.add(4);
+      await action("unhide");
+      useLibrary(activeId, project);
+      await refreshExisting();
+      const restored = filteredBooks().map((book) => book.title);
+      group = "Fiction";
+      const fiction = filteredBooks().map((book) => book.title);
+      return JSON.stringify({ allBooks, matches, reviewHtml, wasWaiting, dispatched,
+        needsConversion, ready, cancelled, hidden, restored, fiction });
     })()
   `, context);
-  const { allBooks, matches, reviewHtml, queued } = JSON.parse(result);
+  const { allBooks, matches, reviewHtml, wasWaiting, dispatched,
+    needsConversion, ready, cancelled, hidden, restored, fiction } = JSON.parse(result);
   assert.match(allBooks, /LAABS/);
+  assert.doesNotMatch(allBooks, /Collection/);
   assert.equal((allBooks.match(/>Output exists</g) || []).length, 2);
   assert.deepEqual(matches, ["Novel", "Biography"]);
-  assert.match(reviewHtml, /1 ready.*2 skipped/);
+  assert.deepEqual(needsConversion, ["Essay"]);
+  assert.deepEqual(ready, ["Essay"]);
+  assert.deepEqual(cancelled, ["Essay"]);
+  assert.deepEqual(hidden, ["Collection"]);
+  assert.deepEqual(restored, ["Essay", "Collection"]);
+  assert.deepEqual(fiction, []);
+  assert.match(reviewHtml, /1 ready.*4 skipped/);
   assert.match(reviewHtml, /Output already exists/);
-  assert.deepEqual(queued, ["Essay"]);
+  assert.match(reviewHtml, /Hidden book/);
+  assert.ok(wasWaiting);
+  assert.deepEqual(dispatched, ["Essay"]);
 });
 
 test("Book Details prefills inherited text and saves edited metadata and naming", async () => {

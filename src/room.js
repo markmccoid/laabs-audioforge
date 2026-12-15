@@ -90,7 +90,7 @@ function useLibrary(id, project) {
   sourceQuery = query = "";
   sourceLimit = 40;
   group = "All books";
-  filter = "All statuses";
+  filter = NEEDS_CONVERSION;
   page = 0;
   editing = null;
   view = "library";
@@ -429,7 +429,8 @@ async function review(
     const passThroughProblem =
       resolvedMode === "pass-through" ? passThroughIssue(selection.files) : "";
     let reason = "";
-    if (!book.on) reason = "Excluded book";
+    if (book.hidden) reason = "Hidden book";
+    else if (!book.on) reason = "Excluded book";
     else if (mode === "review" && groupOf(book)?.disabled)
       reason = "Excluded bookshelf";
     else if (candidates.some((candidate) => found.files.has(pathKey(candidate))))
@@ -582,6 +583,7 @@ async function review(
           selected.clear();
           reviewing = null;
           view = "queue";
+          autoStartQueue();
         }
       : null,
     "Queue " + count(ready.length, "book"),
@@ -635,7 +637,7 @@ function queueView() {
   return `<header><h1>Conversion queue</h1></header>
     ${queueSection("Running", groups.Running, "No running jobs.")}
     ${queueSection("Queued", groups.Queued, "No queued jobs.",
-      groups.Queued.some((job) => !job.dispatched)
+      !queueRunning && groups.Queued.some(isWaitingForDispatch)
         ? button("startQueue", "Start conversion", "next", "primary") : "")}
     ${queueSection("Finished", groups.Finished, "No finished jobs.",
       groups.Finished.length ? button("clearJobs", "Clear finished") : "")}`;
@@ -760,27 +762,34 @@ function onJobUpdate(update) {
   }
 }
 
+const isWaitingForDispatch = (job) => job.status === "Queued" && !job.dispatched;
+
+function autoStartQueue() {
+  if (prefs.autoStartQueue)
+    startQueue().catch((error) => notify(errorMessage(error)));
+}
+
 async function startQueue() {
-  if (queueRunning) return;
+  if (queueRunning || !jobs.some(isWaitingForDispatch)) return;
   queueRunning = true;
   try {
     await syncEngineConfig();
-    const pending = jobs.filter(
-      (item) => item.status === "Queued" && !item.dispatched,
-    );
-    if (!pending.length) return;
-    for (const job of pending) job.dispatched = true;
-    try {
-      await invoke("enqueue_jobs", {
-        jobs: pending.map((job) => ({
-          jobId: job.id,
-          request: job.request,
-        })),
-      });
-    } catch (error) {
-      for (const job of pending) job.dispatched = false;
-      throw error;
-    }
+    do {
+      const pending = jobs.filter(isWaitingForDispatch);
+      if (!pending.length) return;
+      for (const job of pending) job.dispatched = true;
+      try {
+        await invoke("enqueue_jobs", {
+          jobs: pending.map((job) => ({
+            jobId: job.id,
+            request: job.request,
+          })),
+        });
+      } catch (error) {
+        for (const job of pending) job.dispatched = false;
+        throw error;
+      }
+    } while (prefs.autoStartQueue);
   } finally {
     queueRunning = false;
     renderQueue();

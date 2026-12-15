@@ -18,7 +18,9 @@ Use `npm run build` to create `src-tauri/target/release/laabs-audioforge.exe`. T
 1. Open **Settings** and choose an output folder. Pick M4B or MP3 and an audio quality preset.
 2. Choose **Create one book** for a folder of chapters or a set of files. Use **Open library folder** to treat loose root files as separate books and discover book folders.
 3. Check the source order, book title, chapter mode and output location. Library defaults flow to bookshelves and individual books unless overridden.
-4. Review the proposed paths and skip reasons. Queue the books, then start conversion. Jobs run serially. Cancelling the current book allows the next waiting job to proceed.
+4. Review the proposed paths and skip reasons, then queue the books. AudioForge starts processing them automatically. For manual control, turn off **Auto-start queued conversions** in **Settings**, then use **Start conversion** in the queue.
+
+The library opens to **Needs conversion**. It shows books without a LAABS badge or an output in their bookshelf's default location, including books whose last jobs were cancelled or failed. Use **All visible** to browse by status. Select books and click **Hide** to take them out of the library view and conversion review. To bring them back, open **Hidden**, select them, and click **Restore to library**.
 
 The app keeps preferences and library JSON under `%LOCALAPPDATA%/com.laabs.audioforge/library`. Home reads small cards that point to saved snapshots. Removing a library removes the saved project and its edits. The source audio stays in place. **Refresh library** checks the source folder and saves new books and updates automatically. If books or tracks are missing, review the changes before applying them. An empty scan keeps the previous library. Changes to a source path can make a book appear as a removal and an addition. The conversion queue is session-only.
 

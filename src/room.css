@@ -447,7 +447,7 @@ dialog form > footer {
   align-items: start;
 }
 
-.settings-fields > :is(.cover-field, .advanced-audio, [data-setting="destination"], [data-setting="source"], [data-setting="pattern"], label:has([name="theme"], [name="description"], [name="resume"])) {
+.settings-fields > :is(.cover-field, .advanced-audio, [data-setting="destination"], [data-setting="source"], [data-setting="pattern"], label:has([name="theme"], [name="autoStartQueue"], [name="description"], [name="resume"])) {
   grid-column: 1 / -1;
 }
 
