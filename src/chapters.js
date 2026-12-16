@@ -121,26 +121,14 @@ function chapterSelection(book) {
   return { files, chapterPlan, embeddedTitles: [], names: chapterPlan.map((row) => row.title) };
 }
 
-function chapterTime(seconds) {
-  const elapsed = Math.floor(seconds);
-  const min = String(Math.floor(elapsed / 60) % 60).padStart(2, "0");
-  const sec = String(elapsed % 60).padStart(2, "0");
-  return Math.floor(elapsed / 3600) + ":" + min + ":" + sec;
-}
-
-const chapterAudioNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-
 function chapterFileInfo(file, folder, details = {}) {
   const { duration, sizeBytes, codec, bitrateBps, sampleRateHz, channels } = details;
-  const size = sizeBytes >= 1024 ** 2 ? [sizeBytes / 1024 ** 2, "MiB"]
-    : sizeBytes >= 1024 ? [sizeBytes / 1024, "KiB"]
-    : [sizeBytes, "B"];
   const facts = [
-    ["duration", "Duration", duration > 0 && chapterTime(duration)],
-    ["size", "File size", sizeBytes != null && chapterAudioNumber.format(size[0]) + " " + size[1]],
+    ["duration", "Duration", duration > 0 && formatElapsedTime(duration)],
+    ["size", "File size", sizeBytes != null && formatAudioFileSize(sizeBytes)],
     ["codec", "Audio codec", codec?.toUpperCase()],
     ["bitrate", "Bitrate", bitrateBps > 0 && Math.round(bitrateBps / 1000) + " kbps"],
-    ["sample-rate", "Sample rate", sampleRateHz > 0 && chapterAudioNumber.format(sampleRateHz / 1000) + " kHz"],
+    ["sample-rate", "Sample rate", sampleRateHz > 0 && audioNumber.format(sampleRateHz / 1000) + " kHz"],
     ["channels", "Channels", channels === 1 ? "Mono" : channels === 2 ? "Stereo" : channels > 2 && count(channels, "channel")],
   ].filter(([, , value]) => value).map(([kind, label, value]) =>
     `<span data-audio-fact="${kind}" title="${label}">${escapeText(value)}</span>`,
@@ -389,7 +377,7 @@ function editChapters(book) {
       const manual = !isEmbedded && sort === "manual";
       return `<div class="chapter-row" data-chapter-row="${index}">
         <div class="chapter-row-head">
-        ${isEmbedded ? `<small>${chapterTime(row.startSeconds)} – ${chapterTime(row.endSeconds)}</small>` :
+        ${isEmbedded ? `<small>${formatElapsedTime(row.startSeconds)} – ${formatElapsedTime(row.endSeconds)}</small>` :
           `<input data-chapter-select type="checkbox" aria-label="Select chapter ${i + 1}" ${selected.has(row) ? "checked" : ""}>
           ${manual ? '<span class="chapter-handle" title="Drag to reorder" aria-hidden="true">&#10303;</span>' : ""}`}
         <input data-chapter-title type="text" value="${name}" placeholder="${escapeText(original)}" aria-label="${label}">

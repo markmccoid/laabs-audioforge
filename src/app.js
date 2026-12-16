@@ -229,6 +229,24 @@ const relativePath = (path, root) => {
 };
 const count = (n, singular, plural = singular + "s") =>
   `${n} ${n === 1 ? singular : plural}`;
+
+const audioNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+function formatAudioFileSize(bytes) {
+  const [scale, unit] = bytes >= 1024 ** 3 ? [1024 ** 3, "GiB"]
+    : bytes >= 1024 ** 2 ? [1024 ** 2, "MiB"]
+    : bytes >= 1024 ? [1024, "KiB"]
+    : [1, "B"];
+  return `${audioNumber.format(bytes / scale)} ${unit}`;
+}
+
+function formatElapsedTime(seconds) {
+  const elapsed = Math.floor(seconds);
+  const min = String(Math.floor(elapsed / 60) % 60).padStart(2, "0");
+  const sec = String(elapsed % 60).padStart(2, "0");
+  return Math.floor(elapsed / 3600) + ":" + min + ":" + sec;
+}
+
 const current = () => editing ?? solo;
 const groupOf = (b) =>
   b.id === -1 ? undefined : groups.find((g) => g.name === b.group);
@@ -364,7 +382,7 @@ const colors = [
   ["#efc16f", "#6ba8a1", "#15565c", "#172c39"],
 ];
 function cover(b) {
-  if (b.on || view === "book") scheduleRead(b, view === "book");
+  scheduleRead(b, view === "book");
   if (customArt.has(b))
     return '<img class="art" alt="" src="' + customArt.get(b) + '">';
   if (thumbnails.has(b))
@@ -594,13 +612,44 @@ function conversionBucket(kind, label, entries) {
   return `<section class="conversion-bucket" data-conversion="${kind}" aria-label="${label}"><h2>${label}</h2>${bookCollection(entries)}</section>`;
 }
 
+function bookDuration(book) {
+  const tags = book.tags;
+  if (!tags) return null;
+  const removed = removedChapterFiles(book);
+  if (!tags.audioFiles)
+    return !removed.size && Number.isFinite(tags.duration) && tags.duration > 0
+      ? tags.duration
+      : null;
+
+  const durations = new Map(tags.audioFiles.map(({ file, duration }) => [pathKey(file), duration]));
+  let total = 0;
+  for (const file of book.files) {
+    const key = pathKey(file);
+    if (removed.has(key)) continue;
+    const duration = durations.get(key);
+    if (!Number.isFinite(duration) || duration <= 0) return null;
+    total += duration;
+  }
+  return total || null;
+}
+
+function bookDurationLabel(book) {
+  const duration = bookDuration(book);
+  return duration == null
+    ? '<span class="book-duration" title="Audiobook duration unavailable">&mdash;</span>'
+    : `<time class="book-duration" datetime="PT${Math.floor(duration)}S" title="Audiobook duration">${formatElapsedTime(duration)}</time>`;
+}
+
 function bookCollection(entries) {
-  return `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
+  return `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Duration</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
     ${entries
       .map((b) => {
         const state = status(b);
         const picker = `<input type="checkbox" aria-label="Select ${escapeText(b.title)}" data-pick="${b.id}" ${selected.has(b.id) ? "checked" : ""}>`;
-        const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b><em>${escapeText(settings(b).author || "Unknown author")}</em></span></button>`;
+        const duration = bookDurationLabel(b);
+        const author = `<em>${escapeText(settings(b).author || "Unknown author")}</em>`;
+        const byline = grid ? `<span class="shelf-byline">${author}${duration}</span>` : author;
+        const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b>${byline}</span></button>`;
         const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
         const chapters = `<button class="chap" data-do="chapters:${b.id}" title="${escapeText(displayChapter(chapterSource(b)))}">${escapeText(grid ? displayChapter(chapterSource(b)) : chapterSource(b))}</button>`;
         const found = existingOutput(b);
@@ -619,11 +668,21 @@ function bookCollection(entries) {
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
         return grid
           ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badges}${picker}${edit}</div></article>`
-          : `<article class="row">${picker}${title}${source}${bookFileLabel(b)}${chapters}${badges}${edit}</article>`;
+          : `<article class="row">${picker}${title}${duration}${source}${bookFileLabel(b)}${chapters}${badges}${edit}</article>`;
       })
       .join(
         "",
       )}</div>`;
+}
+
+function sourceFileSummary(files) {
+  if (!files.length) return "0 source files";
+  const formats = new Map();
+  for (const file of files) {
+    const format = basename(file).match(/\.([^.]+)$/)?.[1].toUpperCase() || "audio";
+    formats.set(format, (formats.get(format) || 0) + 1);
+  }
+  return Array.from(formats, ([format, total]) => count(total, format + " file")).join(", ");
 }
 
 function editor() {
@@ -657,7 +716,7 @@ function editor() {
     ? `<div class="book-location"><small>OUTPUT LOCATION</small>${locationButton("openBookOutput", convertedOutput, convertedOutput, "Open converted output folder")}</div>`
     : "";
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${count(selection.files.length, "source file")}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}${sourceLocation}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div>${historyPanel(b)}${companionList(b)}
+    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}${sourceLocation}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div>${historyPanel(b)}${companionList(b)}
     ${chapterOverview(b, selection.names)}</section>
     <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${outputLocation}${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</section></div>`;
 }

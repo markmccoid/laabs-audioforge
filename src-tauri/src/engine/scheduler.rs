@@ -1,12 +1,16 @@
+use super::probe::probe_file;
 use super::turbo::{resolve_worker_count, WorkerLimit};
 use super::{convert, Conversion, ConversionMode, Strategy};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
 use std::thread;
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 const MAX_CONCURRENT_FAST: usize = 2;
@@ -26,6 +30,32 @@ pub struct JobUpdate {
     pub percent: u32,
     pub output: Option<String>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_stats: Option<OutputStats>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputStats {
+    size_bytes: Option<u64>,
+    bitrate_bps: Option<u64>,
+    sample_rate_hz: Option<u32>,
+}
+
+impl OutputStats {
+    fn read(path: &Path, cancel: &AtomicBool) -> Self {
+        let size_bytes = fs::metadata(path).ok().map(|metadata| metadata.len());
+        let probe = probe_file(path, cancel).ok();
+        Self {
+            size_bytes,
+            bitrate_bps: probe
+                .as_ref()
+                .and_then(|probe| probe.effective_bitrate_bps()),
+            sample_rate_hz: probe.as_ref().and_then(|probe| probe.sample_rate_hz()),
+        }
+    }
 }
 
 struct ActiveEntry {
@@ -116,6 +146,8 @@ impl Scheduler {
                     percent: 0,
                     output: None,
                     error: Some("Conversion canceled.".into()),
+                    elapsed_ms: None,
+                    output_stats: None,
                 },
             );
         }
@@ -226,6 +258,8 @@ impl Scheduler {
                     percent: 0,
                     output: None,
                     error: None,
+                    elapsed_ms: None,
+                    output_stats: None,
                 },
             );
 
@@ -235,6 +269,7 @@ impl Scheduler {
                 let progress_id = job_id.clone();
                 let tail_dispatched = AtomicBool::new(false);
 
+                let started = Instant::now();
                 let result = convert(job.request, &cancel, |percent| {
                     let _ = progress_app.emit(
                         "conversion-job-update",
@@ -244,6 +279,8 @@ impl Scheduler {
                             percent,
                             output: None,
                             error: None,
+                            elapsed_ms: None,
+                            output_stats: None,
                         },
                     );
                     // Once a Turbo job hits 45% (encode phase drained, entering stream-copy finalize),
@@ -269,17 +306,16 @@ impl Scheduler {
                     }
                 });
 
-                if let Ok(mut state) = shared_clone.lock() {
-                    state.active.remove(&job_id);
-                }
-
+                let elapsed_ms = Some(started.elapsed().as_millis() as u64);
                 let update = match result {
                     Ok(output) => JobUpdate {
                         job_id: job_id.clone(),
                         status: "Done",
                         percent: 100,
+                        output_stats: Some(OutputStats::read(Path::new(&output), &cancel)),
                         output: Some(output),
                         error: None,
+                        elapsed_ms,
                     },
                     Err(error) => {
                         let is_cancel = error.to_ascii_lowercase().contains("cancel");
@@ -289,9 +325,14 @@ impl Scheduler {
                             percent: 0,
                             output: None,
                             error: Some(error),
+                            elapsed_ms,
+                            output_stats: None,
                         }
                     }
                 };
+                if let Ok(mut state) = shared_clone.lock() {
+                    state.active.remove(&job_id);
+                }
                 let _ = app_clone.emit("conversion-job-update", update);
                 Self::dispatch(shared_clone, app_clone);
             });

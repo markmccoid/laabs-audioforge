@@ -102,6 +102,50 @@ test("book editor exposes source, Google search, and confirmed output locations"
   assert.match(besideSource, /data-do="openFolder:D:\/Source &amp; Audio"/);
 });
 
+test("library views show full audiobook duration and the editor counts source formats", () => {
+  const context = appContext();
+  const result = vm.runInContext(`
+    (() => {
+      cover = chapterOverview = () => "";
+      globalThis.readErrors = new WeakMap();
+      globalThis.bookFileLabel = globalThis.showDetails =
+        globalThis.historyPanel = globalThis.companionList = () => "";
+      const folder = "C:/input";
+      const files = ["01.MP3", "02.mp3", "03.flac"].map((file) => folder + "/" + file);
+      const book = newBook({ title: "Multipart book", folder, files }, 0);
+      book.tags = { audioFiles: files.map((file, i) => ({
+        file: file.toLowerCase(), duration: [3600, 1500, 100][i],
+      })) };
+      books = [book];
+      editing = book;
+      const cards = bookCollection(books);
+      grid = false;
+      const list = bookCollection(books);
+      const mixed = editor();
+      book.chapterEdits = { removed: [files[2]] };
+      const edited = editor();
+      const shortened = bookCollection(books);
+      book.chapterEdits = {};
+      book.tags.audioFiles[2].duration = null;
+      const unavailable = bookCollection(books);
+
+      editing = newBook({ title: "Embedded book", folder, files: [folder + "/book.m4b"] }, 1);
+      editing.tags = { duration: 7200, chapterCount: 10 };
+      const single = editor();
+      const embedded = bookCollection([editing]);
+      return { cards, list, mixed, edited, shortened, unavailable, single, embedded };
+    })()
+  `, context);
+  assert.match(result.cards, /shelf-byline[\s\S]*datetime="PT5200S"[^>]*>1:26:40<\/time>/);
+  assert.match(result.list, /<span>Duration<\/span>[\s\S]*datetime="PT5200S"[^>]*>1:26:40<\/time>/);
+  assert.match(result.mixed, /<h2>2 MP3 files, 1 FLAC file<\/h2>/);
+  assert.match(result.edited, /<h2>2 MP3 files<\/h2>/);
+  assert.match(result.shortened, /datetime="PT5100S"[^>]*>1:25:00<\/time>/);
+  assert.match(result.unavailable, /Audiobook duration unavailable/);
+  assert.match(result.single, /<h2>1 M4B file<\/h2>/);
+  assert.match(result.embedded, /datetime="PT7200S"[^>]*>2:00:00<\/time>/);
+});
+
 test("queue dispatches books added while an automatic submission is in flight", async () => {
   const context = appContext();
   const batches = [];
@@ -129,6 +173,64 @@ test("queue dispatches books added while an automatic submission is in flight", 
     })()
   `, context);
   assert.deepEqual(batches, [["first"], ["second"]]);
+});
+
+test("the queue displays run time and measured output stats after completion", () => {
+  const context = appContext();
+  const { running, finished, partial, failed, cancelled } = vm.runInContext(`
+    (() => {
+      const job = {
+        id: "book",
+        title: "Book",
+        path: "C:/output/book.m4b",
+        status: "Converting",
+        progress: 50,
+        request: {},
+      };
+      jobs.push(
+        job,
+        { ...job, id: "partial" },
+        { ...job, id: "failed" },
+        { ...job, id: "cancelled", status: "Queued" },
+      );
+      const running = queueJobRow(job);
+      onJobUpdate({
+        jobId: job.id,
+        status: "Done",
+        percent: 100,
+        output: job.path,
+        elapsedMs: 65000,
+        outputStats: { sizeBytes: 67108864, bitrateBps: 64000, sampleRateHz: 22050 },
+      });
+      onJobUpdate({
+        jobId: "partial",
+        status: "Done",
+        output: job.path,
+        elapsedMs: 200,
+        outputStats: { sizeBytes: 1024, bitrateBps: null, sampleRateHz: null },
+      });
+      onJobUpdate({ jobId: "failed", status: "Failed", elapsedMs: 250 });
+      onJobUpdate({ jobId: "cancelled", status: "Cancelled" });
+      return {
+        running,
+        finished: queueJobRow(job),
+        partial: queueJobRow(jobs[1]),
+        failed: queueJobRow(jobs[2]),
+        cancelled: queueJobRow(jobs[3]),
+      };
+    })()
+  `, context);
+  assert.doesNotMatch(running, /queue-job-stats/);
+  assert.match(finished, /Run time<\/dt><dd>0:01:05/);
+  assert.match(finished, /Output size<\/dt><dd>64 MiB/);
+  assert.match(finished, /Bitrate<\/dt><dd>64 kbps/);
+  assert.ok(finished.includes(`Sample rate</dt><dd>${new Intl.NumberFormat().format(22050)} Hz`));
+  assert.match(partial, /Output size<\/dt><dd>1 KiB/);
+  assert.match(partial, /Bitrate<\/dt><dd>Unavailable/);
+  assert.match(partial, /Sample rate<\/dt><dd>Unavailable/);
+  assert.match(failed, /Run time<\/dt><dd>250 ms/);
+  assert.doesNotMatch(failed, /Output size/);
+  assert.doesNotMatch(cancelled, /queue-job-stats/);
 });
 
 test("Needs conversion finds books to retry across shelves and bulk review skips hidden and converted books", async () => {

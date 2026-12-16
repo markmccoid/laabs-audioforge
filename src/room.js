@@ -660,11 +660,32 @@ function queueJobRow(job) {
     <div class="line"><h3>${escapeText(job.title)}</h3><span class="badge" data-state="${status}">${status}</span></div>
     ${queueEngineBadges(job)}
     <p class="location">${escapeText(job.output || job.path)}</p>
+    ${queueJobStats(job)}
     ${running ? `<div class="line"><progress max="100" value="${job.progress}" aria-label="Conversion progress"></progress><span class="progress-value">${Math.round(job.progress)}%</span>${job.status === "Converting" ? button("cancelJob:" + job.id, "Cancel") : ""}</div>` : ""}
     ${status === "Queued" ? button("removeJob:" + job.id, job.dispatched ? "Cancel" : "Remove") : ""}
     ${job.status === "Done" ? button("openOutputFolder:" + job.id, "Open output folder", "folder") : ""}
     ${job.error ? '<p class="form-error">' + escapeText(job.error) + "</p>" : ""}
   </article>`;
+}
+
+function queueJobStats({ status, elapsedMs, outputStats }) {
+  const facts = [];
+  if (Number.isFinite(elapsedMs)) {
+    const duration = elapsedMs < 1000 ? `${elapsedMs} ms` : formatElapsedTime(elapsedMs / 1000);
+    facts.push(["Run time", duration]);
+  }
+  if (status === "Done") {
+    const { sizeBytes, bitrateBps, sampleRateHz } = outputStats ?? {};
+    facts.push(
+      ["Output size", sizeBytes != null ? formatAudioFileSize(sizeBytes) : "Unavailable"],
+      ["Bitrate", bitrateBps > 0 ? `${audioNumber.format(bitrateBps / 1000)} kbps` : "Unavailable"],
+      ["Sample rate", sampleRateHz > 0 ? `${audioNumber.format(sampleRateHz)} Hz` : "Unavailable"],
+    );
+  }
+  if (!facts.length) return "";
+  return `<dl class="queue-job-stats">${facts.map(([label, value]) =>
+    `<div><dt>${label}</dt><dd>${escapeText(value)}</dd></div>`,
+  ).join("")}</dl>`;
 }
 
 function queueEngineBadges(job) {
@@ -747,8 +768,10 @@ function onJobUpdate(update) {
         : Math.max(job.progress, Math.min(100, update.percent));
   }
   if (update.error) job.error = update.error;
+  if (Number.isFinite(update.elapsedMs)) job.elapsedMs = update.elapsedMs;
   if (update.status === "Done") {
     job.output = update.output || job.path;
+    job.outputStats = update.outputStats;
     if (job.request.mode !== "update-in-place") existing.add(pathKey(job.output));
     void refreshCompletedBookHistory(job);
   }

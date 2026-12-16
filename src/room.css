@@ -230,6 +230,20 @@ body[data-design="fieldguide"] main {
 .queue-job .location {
   margin: 8px 0 12px;
 }
+.queue-job-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0 0 12px;
+}
+.queue-job-stats dt {
+  color: var(--sub);
+  font-size: 0.85em;
+}
+.queue-job-stats dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
 .queue-job .line {
   justify-content: start;
 }
@@ -264,6 +278,18 @@ dialog details p {
 .shelf .title span {
   display: block;
 }
+.shelf .title .shelf-byline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12px;
+}
+.book-duration {
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .shelf-details,
 .shelf-controls {
   display: flex;
@@ -292,9 +318,6 @@ dialog details p {
 .shelf-controls input,
 .shelf-controls .edit {
   position: static;
-}
-.table .row {
-  grid-template-columns: 20px minmax(140px, 1fr) 68px 99px 97px 28px;
 }
 .inspector .formats {
   margin-bottom: 18px;
@@ -424,7 +447,8 @@ dialog details p {
   padding-left: 4px;
 }
 .table .row {
-  grid-template-columns: 20px minmax(130px, 1fr) 60px 48px 96px 90px 28px;
+  grid-template-columns: 20px minmax(130px, 1fr) 70px 60px 48px 96px 90px 28px;
+  gap: 8px;
 }
 .table .head {
   letter-spacing: 0.6px;
