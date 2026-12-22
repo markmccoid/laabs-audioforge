@@ -182,6 +182,20 @@ function buildAudioProfile(s) {
     fastMode: Boolean(s.fastMode),
   };
 }
+
+function audioDefaultsSummary(s) {
+  const mode = engineMode(s.mode);
+  if (mode === "update-in-place") return "Update in place · original audio";
+  if (mode === "pass-through") return `${s.format} · Pass-through`;
+  const profile = buildAudioProfile(s);
+  if (profile.mode === "manual") {
+    const { bitrate, sampleRate, channelMode } = profile.manual;
+    return `${s.format} ${bitrate} kbps ${sampleRate} Hz ${channelMode}`;
+  }
+  const { qualityGoal, maxBitrate, maxSampleRate } = profile.adaptive;
+  const goal = { "smaller-files": "Smaller", "higher-quality": "High", balanced: "Balanced" }[qualityGoal];
+  return [`${s.format} · Adaptive (${goal})`, maxBitrate && `max ${maxBitrate} kbps`, maxSampleRate && `max ${maxSampleRate} Hz`].filter(Boolean).join(" · ");
+}
 const AUDIO_EXTENSIONS = [
   "mp3",
   "m4b",
@@ -292,11 +306,8 @@ const groupNames = () => ["Unassigned", ...groups.map((g) => g.name)];
 const scope = () =>
   books.filter((b) => group === "All books" || group === b.group);
 const isAllVisible = () => filter !== NEEDS_CONVERSION && filter !== "Hidden";
-const bookDefaults = (b) => ({
-  ...prefs,
-  ...(b.id === -1 ? {} : library),
-  ...groupOf(b),
-});
+const libraryDefaults = (bookshelf) => ({ ...prefs, ...library, ...bookshelf });
+const bookDefaults = (b) => b.id === -1 ? { ...prefs } : libraryDefaults(groupOf(b));
 const settings = (b) => {
   const resolved = {
     ...bookDefaults(b),
@@ -578,13 +589,36 @@ function homeView() {
     ${recent.length ? recent.map((card) => `<div class="saved"><button class="openSaved" data-do="resume:${escapeText(card.id)}">${icon("folder")}<span><b>${escapeText(card.name)}</b><em>${escapeText(card.folder)} · ${count(card.count, "book")}</em></span></button><time>${new Date(card.time).toLocaleDateString()}</time>${button("manage:" + card.id, "Manage")}</div>`).join("") : "<p>Choose a library folder to save it here and return to your work later.</p>"}`;
 }
 
+function bookshelfDefaultsBanner() {
+  const defaults = libraryDefaults(groups.find((item) => item.name === group));
+  const inPlace = engineMode(defaults.mode) === "update-in-place";
+  const destination = inPlace ? "Original source files"
+    : defaults.destination === SOURCE_FOLDER ? "Beside each source book"
+    : defaults.destination || "Not configured";
+  const genre = defaults.genre || "Use book metadata";
+  const format = audioDefaultsSummary(defaults);
+  return `<div class="bookshelf-defaults" aria-label="${group === "All books" ? "Library" : "Bookshelf"} defaults">
+    <div class="bookshelf-defaults-meta">
+      <div><small>Default genre</small><strong>${escapeText(genre)}</strong></div>
+      <div><small>Output format</small><strong>${escapeText(format)}</strong></div>
+      ${button("defaults", "Defaults", "settings")}
+    </div>
+    <div class="bookshelf-defaults-paths">
+      <div><small>Source directory</small><span class="bookshelf-path">${icon("folder")}<span>${escapeText(originalFolder)}</span></span></div>
+      <span class="bookshelf-path-arrow" role="img" aria-label="to">${icon("next")}</span>
+      <div><small>Output directory</small><span class="bookshelf-path">${icon("folder")}<span>${escapeText(destination)}</span></span></div>
+    </div>
+  </div>`;
+}
+
 function libraryView() {
   if (!activeId)
     return `<header><h1>Library</h1></header><div class="empty"><h2>Open an audiobook library</h2><p>Choose the folder that holds your books. AudioForge will scan it and save a library you can return to.</p>${button("open", "Open library folder", "folder", "primary")}${recent.length ? button("last", "Resume last library", "next") : ""}</div>`;
   const libraryFilter = isAllVisible() ? "All statuses" : filter;
   const viewButton = (value, label) =>
     `<button type="button" data-do="libraryFilter:${value}" aria-pressed="${libraryFilter === value}" class="${libraryFilter === value ? "primary" : ""}">${label}</button>`;
-  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("audiobookshelfScan", "Find on Audiobookshelf", "search")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></header>
+  return `<header class="bookshelf-header"><div class="line bookshelf-heading"><h1>${escapeText(group === "All books" ? root : group)}</h1><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("audiobookshelfScan", "Find on Audiobookshelf", "search")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></div>
+    ${bookshelfDefaultsBanner()}</header>
     <div class="library-filters" role="group" aria-label="Library view">${viewButton(NEEDS_CONVERSION, NEEDS_CONVERSION)}${viewButton("All statuses", "All visible")}${viewButton("Hidden", "Hidden")}</div>
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
     <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
@@ -593,7 +627,7 @@ function libraryView() {
     <label class="library-view-option">Conversion criteria<select id="conversionCriteria" title="Determines which books need conversion and are eligible for bulk conversion">${options(CONVERSION_CRITERIA, normalizeConversionCriteria(library.conversionCriteria))}</select></label>
     <label class="library-view-option">Sort by<select id="librarySort">${options(LIBRARY_SORTS, librarySort())}</select></label>
     <label class="library-view-option">Books per page<select id="libraryPageSize">${options(LIBRARY_PAGE_SIZES, String(prefs.libraryPageSize))}</select></label>
-    ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}${button("defaults", "Defaults", "settings")}</div><div id="results">${results()}</div>`;
+    ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}</div><div id="results">${results()}</div>`;
 }
 
 function filteredBooks() {
