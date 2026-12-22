@@ -1,5 +1,35 @@
-// Keep decoded artwork out of project snapshots. Visible books get priority.
-const thumbnails = new Map();
+// Keep decoded artwork out of project snapshots, with bounded caches that
+// survive reopening a library (which creates new JS book objects).
+function artworkCache(keyFor, limit) {
+  const entries = new Map();
+  return {
+    has: (book) => entries.has(keyFor(book)),
+    get(book) {
+      const key = keyFor(book);
+      if (!entries.has(key)) return undefined;
+      const value = entries.get(key);
+      entries.delete(key);
+      entries.set(key, value);
+      return value;
+    },
+    set(book, value) {
+      const key = keyFor(book);
+      entries.delete(key);
+      entries.set(key, value);
+      if (entries.size > limit) entries.delete(entries.keys().next().value);
+    },
+    delete: (book) => entries.delete(keyFor(book)),
+  };
+}
+const originalArtworkKey = (book) => JSON.stringify([
+  pathKey(book.source || book.folder || ""),
+  book.files.map(pathKey),
+  [...removedChapterFiles(book)].sort(),
+]);
+const thumbnails = artworkCache(originalArtworkKey, 256);
+const coverSources = artworkCache(originalArtworkKey, 2048);
+const coverReads = new WeakMap();
+let activeCoverReads = 0;
 const inspections = new WeakMap();
 const readErrors = new WeakMap();
 const inspected = new WeakSet();
@@ -8,10 +38,9 @@ let activeReads = 0;
 let refreshTimer;
 
 function scheduleRead(book, priority = false) {
-  if (
-    readErrors.has(book) ||
-    (inspected.has(book) && (!book.tags?.coverSource || thumbnails.has(book)))
-  )
+  if (readErrors.has(book) || inspected.has(book))
+    return Promise.resolve();
+  if (!priority && book.metadataCached && book.tags && Array.isArray(book.companions))
     return Promise.resolve();
   if (inspections.has(book)) {
     if (priority) {
@@ -54,6 +83,93 @@ function runReads() {
   }
 }
 
+function loadDisplayedBooks() {
+  runCoverReads();
+  for (const node of document.querySelectorAll("[data-book-cover]")) {
+    const book = displayedCoverBook(node);
+    if (book) scheduleRead(book, view === "book");
+  }
+}
+
+function displayedCoverBook(node) {
+  return view === "book" ? current() : books[Number(node.dataset.bookCover)];
+}
+
+function runCoverReads() {
+  if (activeCoverReads >= 4) return;
+  // DOM order starts with the top of the current page. Recheck it when
+  // a slot frees up so changing pages doesn't queue artwork we no longer need.
+  for (const node of document.querySelectorAll("[data-book-cover]")) {
+    const book = displayedCoverBook(node);
+    if (book) scheduleCoverRead(book);
+    if (activeCoverReads >= 4) break;
+  }
+}
+
+function scheduleCoverRead(book) {
+  if (coverReads.has(book)) return coverReads.get(book);
+  const needsOriginal =
+    coverSources.get(book) !== null && !thumbnails.has(book);
+  const path = book.coverPath;
+  const needsCustom = path && !customArt.has(book);
+  if (!needsOriginal && !needsCustom) return;
+  activeCoverReads++;
+  const pending = readBookCover(book, path, needsOriginal, needsCustom, () => {
+    return coverReads.get(book) === pending;
+  }).finally(() => {
+    if (coverReads.get(book) === pending) coverReads.delete(book);
+    activeCoverReads--;
+    runCoverReads();
+  });
+  coverReads.set(book, pending);
+  return pending;
+}
+
+async function readBookCover(book, path, needsOriginal, needsCustom, isCurrent) {
+  if (needsCustom) {
+    const image = await readArtwork("preview_cover", { path });
+    if (!isCurrent()) return;
+    if (book.coverPath === path) {
+      customArt.set(book, image);
+      updateDisplayedCover(book);
+    }
+  }
+  if (!needsOriginal) return;
+  const removed = removedChapterFiles(book);
+  const files = book.files.filter((file) => !removed.has(pathKey(file)));
+  const artwork = await readArtwork("read_book_cover", { files });
+  if (!isCurrent()) return;
+  coverSources.set(book, artwork?.source ?? null);
+  if (artwork) thumbnails.set(book, artwork.image);
+  if (view === "book" && current() === book && book.tags && artwork) render();
+  else updateDisplayedCover(book);
+}
+
+async function readArtwork(command, args) {
+  try {
+    return await invoke(command, args);
+  } catch {
+    return null;
+  }
+}
+
+function invalidateArtwork(book) {
+  coverReads.delete(book);
+  coverSources.delete(book);
+  thumbnails.delete(book);
+  customArt.delete(book);
+}
+
+function updateDisplayedCover(book) {
+  const node = document.querySelector(`[data-book-cover="${book.id}"]`);
+  if (!node || displayedCoverBook(node) !== book) return;
+  // Leave a displayed custom image in place when the original finishes loading.
+  const image = customArt.get(book) || thumbnails.get(book);
+  if (image && node.getAttribute("src") === image) return;
+  node.outerHTML = cover(book);
+  paint();
+}
+
 async function inspectSource(book) {
   if (!Array.isArray(book.companions)) {
     Object.assign(
@@ -66,15 +182,12 @@ async function inspectSource(book) {
   }
   const removed = removedChapterFiles(book);
   const files = book.files.filter((file) => !removed.has(pathKey(file)));
-  const { cover, ...tags } = await invoke("inspect_book", { files });
-  if (cover) {
-    if (thumbnails.size >= 80)
-      thumbnails.delete(thumbnails.keys().next().value);
-    thumbnails.set(book, cover);
-  }
+  const tags = await invoke("inspect_book", { files });
   if (!book.editedTitle)
     book.title = tags.title || book.originalTitle || book.title;
   book.tags = tags;
+  book.metadataCached = true;
+  dirtyLibraryMetadata.add(book);
   if (book.files.length === 1) {
     const detected = tags.chapterCount ? "Embedded" : "One per file";
     if (!book.chapterSourceChosen && book.chapter === book.detected)
@@ -82,10 +195,6 @@ async function inspectSource(book) {
     book.detected = detected;
   }
   inspected.add(book);
-  if (book.coverPath && !customArt.has(book)) {
-    const image = await invoke("preview_cover", { path: book.coverPath });
-    customArt.set(book, image);
-  }
   await refreshBookOutputs(book).catch(() => {});
 }
 
@@ -119,9 +228,9 @@ function showDetails(book) {
     tags.chapterCount ? count(tags.chapterCount, "embedded chapter") : "",
     book.coverPath
       ? "Custom cover"
-      : tags.coverSource === "embedded"
+      : coverSources.get(book) === "embedded"
         ? "Embedded artwork"
-        : tags.coverSource === "folder"
+        : coverSources.get(book) === "folder"
           ? "Folder artwork"
           : "",
   ];
@@ -186,6 +295,7 @@ async function prepareReview(session) {
       b.on &&
       !(session.mode === "review" && groupOf(b)?.disabled) &&
       !(b.history && session.mode !== "singleReview") &&
+      !(session.mode !== "singleReview" && audiobookshelfFolders(b).length) &&
       !inspected.has(b),
   );
   if (!pending.length) return true;
@@ -198,7 +308,7 @@ async function prepareReview(session) {
   const worker = async () => {
     while (active() && pending.length) {
       const book = pending.shift();
-      await scheduleRead(book);
+      await scheduleRead(book, true);
       done++;
       counter.textContent = done + " checked · " + pending.length + " waiting";
     }
@@ -209,7 +319,7 @@ async function prepareReview(session) {
   return true;
 }
 
-const customArt = new WeakMap();
+const customArt = artworkCache((book) => pathKey(book.coverPath || ""), 256);
 
 function bookFileLabel(book) {
   const files = book.companions || [];
@@ -245,7 +355,7 @@ function bindBookArt(form, book) {
     const label = form.querySelector(".cover-name");
     label.textContent = path
       ? basename(path)
-      : book.tags?.coverSource
+      : coverSources.get(book)
         ? "Original artwork"
         : "No original artwork";
     label.title = path;

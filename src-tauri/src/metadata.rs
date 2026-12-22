@@ -1,6 +1,7 @@
 use crate::engine::chapters::{self, EmbeddedChapter, SourceChapter};
 use crate::engine::process::command;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use lofty::{config::ParseOptions, file::TaggedFileExt, probe::Probe as LoftyProbe};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -18,8 +19,12 @@ pub struct BookMetadata {
     duration: f64,
     chapter_count: usize,
     audio_files: Vec<AudioFileDetails>,
-    cover: Option<String>,
-    cover_source: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BookCover {
+    image: String,
+    source: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,22 +61,13 @@ struct TagsAndDuration {
 
 #[derive(Deserialize)]
 struct Stream {
-    index: u32,
     codec_type: Option<String>,
     codec_name: Option<String>,
     bit_rate: Option<String>,
     sample_rate: Option<String>,
     channels: Option<u32>,
-    #[serde(default)]
-    disposition: Disposition,
     #[serde(flatten)]
     info: TagsAndDuration,
-}
-
-#[derive(Default, Deserialize)]
-struct Disposition {
-    #[serde(default)]
-    attached_pic: u8,
 }
 
 #[tauri::command]
@@ -151,19 +147,6 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
             modified_at: stat.as_ref().and_then(|stat| timestamp_ms(stat.modified())),
             chapters,
         });
-        if metadata.cover.is_none() {
-            metadata.cover = probe
-                .streams
-                .iter()
-                .filter(|stream| {
-                    stream.codec_type.as_deref() == Some("video")
-                        && stream.disposition.attached_pic == 1
-                })
-                .find_map(|stream| thumbnail(&path, &format!("0:{}", stream.index)));
-            if metadata.cover.is_some() {
-                metadata.cover_source = Some("embedded");
-            }
-        }
     }
 
     if files.len() > 1 || metadata.title.is_empty() {
@@ -172,14 +155,6 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
     if let Some(year) = metadata.year.get(..4) {
         if year.bytes().all(|byte| byte.is_ascii_digit()) {
             metadata.year.truncate(4);
-        }
-    }
-    if metadata.cover.is_none() {
-        metadata.cover = sidecar_candidates(files)
-            .iter()
-            .find_map(|path| thumbnail(path, "0:v:0"));
-        if metadata.cover.is_some() {
-            metadata.cover_source = Some("folder");
         }
     }
     Ok(metadata)
@@ -216,7 +191,7 @@ fn probe(path: &Path) -> Result<Probe, String> {
             "-v",
             "error",
             "-show_entries",
-            "stream=index,codec_type,codec_name,duration,bit_rate,sample_rate,channels:stream_disposition=attached_pic:stream_tags:format=duration:format_tags:chapter=start_time,end_time:chapter_tags",
+            "stream=codec_type,codec_name,duration,bit_rate,sample_rate,channels:stream_tags:format=duration:format_tags:chapter=start_time,end_time:chapter_tags",
             "-of",
             "json",
             "-protocol_whitelist",
@@ -241,6 +216,105 @@ fn probe(path: &Path) -> Result<Probe, String> {
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("Could not read metadata for {}: {error}", path.display()))
+}
+
+#[tauri::command]
+pub async fn read_book_cover(files: Vec<String>) -> Result<Option<BookCover>, String> {
+    tauri::async_runtime::spawn_blocking(move || read_cover(&files))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn read_cover(files: &[String]) -> Option<BookCover> {
+    for file in files {
+        let Ok(path) = std::path::absolute(file) else {
+            continue;
+        };
+        if let Some(image) = embedded_cover(&path) {
+            return Some(BookCover {
+                image,
+                source: "embedded",
+            });
+        }
+    }
+    sidecar_candidates(files)
+        .iter()
+        .find_map(|path| thumbnail(path, "0:v:0"))
+        .map(|image| BookCover {
+            image,
+            source: "folder",
+        })
+}
+
+fn embedded_cover(path: &Path) -> Option<String> {
+    // Read only tags. Small JPEG and PNG covers can go straight to the webview.
+    let tagged = LoftyProbe::open(path)
+        .and_then(|probe| Ok(probe.guess_file_type()?))
+        .and_then(|probe| {
+            probe
+                .options(ParseOptions::new().read_properties(false))
+                .read()
+        });
+    if let Ok(tagged) = &tagged {
+        let mut pictures = tagged.tags().iter().flat_map(|tag| tag.pictures());
+        let picture = pictures.next()?;
+        let bytes = picture.data();
+        if bytes.len() <= 256 * 1024 {
+            let mime = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+                Some("image/jpeg")
+            } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                Some("image/png")
+            } else {
+                None
+            };
+            if let Some(mime) = mime {
+                return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+            }
+        }
+    }
+    ffmpeg_embedded_cover(path)
+}
+
+fn ffmpeg_embedded_cover(path: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    struct CoverStreams {
+        streams: Vec<CoverStream>,
+    }
+
+    #[derive(Deserialize)]
+    struct CoverStream {
+        index: u32,
+        disposition: CoverDisposition,
+    }
+
+    #[derive(Deserialize)]
+    struct CoverDisposition {
+        attached_pic: u8,
+    }
+
+    let output = command("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "stream=index:stream_disposition=attached_pic",
+            "-of",
+            "json",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    let probe: CoverStreams = serde_json::from_slice(&output.stdout).ok()?;
+    probe
+        .streams
+        .iter()
+        .filter(|stream| stream.disposition.attached_pic == 1)
+        .find_map(|stream| thumbnail(path, &format!("0:{}", stream.index)))
 }
 
 #[tauri::command]
@@ -475,11 +549,66 @@ mod tests {
             assert_eq!(details.sample_rate_hz, Some(44_100));
             assert_eq!(details.channels, Some(1));
         }
-        assert_eq!(data.cover_source, Some("folder"));
-        assert!(data
-            .cover
+        let cover = read_cover(&files).unwrap();
+        assert_eq!(cover.source, "folder");
+        assert!(cover.image.starts_with("data:image/jpeg;base64,/9j/"));
+    }
+
+    #[test]
+    #[ignore = "requires FFmpeg on PATH"]
+    fn reads_small_embedded_covers_without_probing_later_tracks() {
+        let temp = tempfile::tempdir().unwrap();
+        let cover_path = temp.path().join("cover.png");
+        assert!(command("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:s=64x64",
+                "-frames:v",
+                "1",
+                "-threads",
+                "1",
+                "-update",
+                "1",
+            ])
+            .arg(&cover_path)
+            .status()
             .unwrap()
-            .starts_with("data:image/jpeg;base64,/9j/"));
+            .success());
+        let cover_data = STANDARD.encode(fs::read(&cover_path).unwrap());
+        for ext in ["mp3", "m4b"] {
+            let book = temp.path().join(format!("Book.{ext}"));
+            assert!(command("ffmpeg")
+                .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1", "-i"])
+                .arg(&cover_path)
+                .args([
+                    "-map",
+                    "0:a",
+                    "-map",
+                    "1:v",
+                    "-c:v",
+                    "copy",
+                    "-disposition:v",
+                    "attached_pic"
+                ])
+                .arg(&book)
+                .status()
+                .unwrap()
+                .success());
+            let files = [
+                book.to_string_lossy().into_owned(),
+                temp.path()
+                    .join("unavailable.mp3")
+                    .to_string_lossy()
+                    .into_owned(),
+            ];
+            let artwork = read_cover(&files).unwrap();
+            assert_eq!(artwork.source, "embedded");
+            assert_eq!(artwork.image, format!("data:image/png;base64,{cover_data}"));
+        }
     }
 
     #[test]
@@ -493,7 +622,8 @@ mod tests {
                 file.ends_with("The Fourth Phase of Water Beyond Solid, Liquid, and Vapor.m4b")
             })
             .expect("The Fourth Phase of Water sample should be present");
-        let data = serde_json::to_value(inspect(&[book]).unwrap()).unwrap();
+        let files = [book];
+        let data = serde_json::to_value(inspect(&files).unwrap()).unwrap();
         assert_eq!(
             data["title"],
             "The Fourth Phase of Water: Beyond Solid, Liquid, and Vapor"
@@ -504,10 +634,8 @@ mod tests {
         assert_eq!(data["genre"], "Audiobook");
         assert_eq!(data["chapterCount"], 19);
         assert!((data["duration"].as_f64().unwrap() - 41_286.10).abs() < 1.0);
-        assert_eq!(data["coverSource"], "embedded");
-        assert!(data["cover"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/jpeg;base64,/9j/"));
+        let cover = read_cover(&files).unwrap();
+        assert_eq!(cover.source, "embedded");
+        assert!(cover.image.starts_with("data:image/"));
     }
 }

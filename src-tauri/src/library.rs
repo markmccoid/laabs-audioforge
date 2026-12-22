@@ -20,6 +20,8 @@ pub struct ScannedBook {
     source: String,
     title: String,
     folder: String,
+    #[serde(rename = "folderModifiedAt")]
+    folder_modified_at: Option<u64>,
     files: Vec<String>,
     chapter: &'static str,
     #[serde(flatten)]
@@ -33,6 +35,30 @@ pub async fn scan_library(
     nested: String,
 ) -> Result<Vec<ScannedBook>, String> {
     run_blocking(move || scan(Path::new(&root), &flat, &nested)).await
+}
+
+// Backfill old saved libraries without enumerating any directory contents.
+#[tauri::command]
+pub async fn folder_modified_dates(folders: Vec<String>) -> Result<Vec<Option<u64>>, String> {
+    run_blocking(move || {
+        Ok(folders
+            .iter()
+            .map(|folder| folder_modified_at(Path::new(folder)))
+            .collect())
+    })
+    .await
+}
+
+fn folder_modified_at(folder: &Path) -> Option<u64> {
+    fs::metadata(folder)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()
 }
 
 pub fn collect_book_files(root: String) -> Result<Vec<String>, String> {
@@ -92,6 +118,12 @@ fn scan(root: &Path, flat: &str, nested: &str) -> Result<Vec<ScannedBook>, Strin
     }
 
     assets.attach_to(&mut books);
+    let mut modified_dates = BTreeMap::new();
+    for (_, book) in &mut books {
+        book.folder_modified_at = *modified_dates
+            .entry(book.folder.clone())
+            .or_insert_with(|| folder_modified_at(Path::new(&book.folder)));
+    }
     books.sort_unstable_by(|(left, _), (right, _)| compare_paths(left, right));
     Ok(books.into_iter().map(|(_, book)| book).collect())
 }
@@ -293,6 +325,7 @@ fn make_book(title: String, folder: &Path, mut files: Vec<PathBuf>) -> ScannedBo
         title,
         source: path_text(folder),
         folder: path_text(folder),
+        folder_modified_at: None,
         files: files.iter().map(|path| path_text(path)).collect(),
         chapter,
         extras: Extras::default(),
@@ -387,6 +420,26 @@ pub async fn delete_project(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn load_audiobookshelf_index(app: AppHandle, id: String) -> Result<Option<Value>, String> {
+    run_storage(app, move |store| read_json(&store.audiobookshelf_path(&id)?)).await
+}
+
+#[tauri::command]
+pub async fn save_audiobookshelf_index(
+    app: AppHandle,
+    id: String,
+    index: Value,
+) -> Result<(), String> {
+    run_storage(app, move |store| {
+        if !store.card_path(&id)?.is_file() {
+            return Err("Save the library before saving its Audiobookshelf matches.".into());
+        }
+        write_json(&store.audiobookshelf_path(&id)?, &index)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn load_preferences(app: AppHandle) -> Result<Value, String> {
     run_storage(app, |store| {
         Ok(read_json(&store.0.join("preferences.json"))?.unwrap_or(Value::Null))
@@ -450,6 +503,12 @@ impl LibraryStore {
         }
         filename.push_str(".json");
         Ok(self.0.join("cards").join(filename))
+    }
+
+    fn audiobookshelf_path(&self, id: &str) -> Result<PathBuf, String> {
+        let card = self.card_path(id)?;
+        let filename = card.file_name().ok_or("Invalid project path.")?;
+        Ok(self.0.join("audiobookshelf").join(filename))
     }
 
     fn snapshot_path(&self, filename: &str) -> Result<PathBuf, String> {
@@ -539,6 +598,7 @@ impl LibraryStore {
                 Err(error) => return Err(describe_io(&path, error)),
             }
         }
+        let _ = fs::remove_file(self.audiobookshelf_path(id)?);
         Ok(())
     }
 
@@ -653,6 +713,17 @@ mod tests {
         assert_eq!(books[4].chapter, "Disc folders");
         assert_eq!(books[5].chapter, "Embedded");
         assert_eq!(books[5].folder, path_text(temp.path()));
+        for book in &books {
+            assert!(book.folder_modified_at.is_some());
+            assert_eq!(
+                book.folder_modified_at,
+                folder_modified_at(Path::new(&book.folder))
+            );
+            assert_eq!(
+                serde_json::to_value(book).unwrap()["folderModifiedAt"],
+                json!(book.folder_modified_at)
+            );
+        }
     }
 
     #[test]

@@ -336,6 +336,9 @@ dialog details p {
   border-radius: 5px;
   box-shadow: var(--shadow-art);
 }
+.art-pending {
+  background: var(--surface-sunken);
+}
 .shelf .art {
   margin-bottom: 14px;
 }
@@ -368,6 +371,60 @@ dialog details p {
 .badge[data-state="Unavailable"] {
   color: var(--unavailable-fg);
   background: var(--unavailable-bg);
+}
+.badge[data-state="Audiobookshelf"] {
+  color: var(--info-fg);
+  background: var(--info-bg);
+}
+.audiobookshelf-form h2,
+.audiobookshelf-form > p {
+  margin: 0;
+}
+.audiobookshelf-form button[hidden] {
+  display: none;
+}
+.audiobookshelf-roots,
+.audiobookshelf-root {
+  display: grid;
+  gap: 12px;
+}
+.audiobookshelf-root {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-nested);
+}
+.audiobookshelf-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.audiobookshelf-path label {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.audiobookshelf-form > .line {
+  align-items: end;
+}
+.audiobookshelf-preview {
+  max-height: 230px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  list-style: none;
+  padding: 0;
+  border-block: 1px solid var(--border);
+}
+.audiobookshelf-preview li {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+}
+.audiobookshelf-preview li + li {
+  border-top: 1px solid var(--border);
+}
+.audiobookshelf-preview span {
+  color: var(--sub);
 }
 .src .documents {
   margin-top: 14px;

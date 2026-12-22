@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audiobookshelf;
 mod engine;
 mod library;
 mod metadata;
@@ -45,12 +46,14 @@ async fn scan_book(root: String) -> Result<Vec<String>, String> {
 struct OutputCheck {
     files: Vec<String>,
     occupied: Vec<String>,
+    unavailable: Vec<String>,
 }
 
 #[tauri::command]
 async fn existing_outputs(paths: Vec<String>, strict: bool) -> Result<OutputCheck, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut found = OutputCheck::default();
+        let mut reachable_roots = std::collections::HashMap::new();
         for path in paths {
             match std::fs::metadata(&path) {
                 Ok(metadata) => {
@@ -59,8 +62,31 @@ async fn existing_outputs(paths: Vec<String>, strict: bool) -> Result<OutputChec
                     }
                     found.occupied.push(path);
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound || !strict => {}
-                Err(error) => return Err(format!("Cannot check {path}: {error}")),
+                Err(error) => {
+                    // A missing file on an accessible volume is different from a
+                    // disconnected drive or share, which can also return NotFound.
+                    let missing = error.kind() == std::io::ErrorKind::NotFound;
+                    let root_available = if missing {
+                        let root = std::path::Path::new(&path)
+                            .ancestors()
+                            .filter(|ancestor| !ancestor.as_os_str().is_empty())
+                            .last()
+                            .filter(|ancestor| ancestor.has_root());
+                        root.map(|root| {
+                            *reachable_roots.entry(root.to_path_buf()).or_insert_with(|| {
+                                std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
+                            })
+                        }).unwrap_or(true)
+                    } else {
+                        false
+                    };
+                    if !missing || !root_available {
+                        if strict {
+                            return Err(format!("Cannot check {path}: {error} (destination may be unavailable)"));
+                        }
+                        found.unavailable.push(path);
+                    }
+                }
             }
         }
         Ok(found)
@@ -249,10 +275,13 @@ fn main() {
             book_extras,
             list_documents,
             metadata::inspect_book,
+            metadata::read_book_cover,
             metadata::preview_cover,
             webart::search_covers,
             webart::import_cover,
             existing_outputs,
+            audiobookshelf::match_audiobookshelf_folders,
+            audiobookshelf::match_audiobookshelf_subfolders,
             open_folder,
             open_output_folder,
             search_google,
@@ -264,12 +293,15 @@ fn main() {
             check_media_tools,
             clear_conversion_marker,
             library::scan_library,
+            library::folder_modified_dates,
             library::save_project,
             library::list_projects,
             library::load_project,
             library::delete_project,
             library::load_preferences,
-            library::save_preferences
+            library::save_preferences,
+            library::load_audiobookshelf_index,
+            library::save_audiobookshelf_index
         ])
         .run(tauri::generate_context!())
         .expect("Audioforge could not start");

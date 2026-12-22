@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="room.css" />
     <link rel="stylesheet" href="naming.css" />
     <script defer src="naming.js"></script>
+    <script defer src="conversion-criteria.js"></script>
     <script defer src="app.js"></script>
     <script defer src="details.js"></script>
     <link rel="stylesheet" href="chapters.css" />
@@ -26,12 +27,14 @@
     <script defer src="folders.js"></script>
     <link rel="stylesheet" href="covers.css" />
     <script defer src="covers.js"></script>
+    <script defer src="audiobookshelf.js"></script>
     <script defer src="room.js"></script>
   </head>
   <body data-design="fieldguide">
     <a class="skip" href="#main">Skip to workspace</a>
     <div id="app"></div>
     <dialog id="panel" closedby="any"></dialog>
+    <dialog id="audiobookshelf-scan" closedby="any" aria-labelledby="audiobookshelf-title"></dialog>
     <dialog id="covers" closedby="any" aria-labelledby="covers-title"></dialog>
     <dialog id="namingHelp" closedby="any" aria-labelledby="naming-help-title">
       <h2 id="naming-help-title">Available naming tokens</h2>

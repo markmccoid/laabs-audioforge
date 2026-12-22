@@ -18,9 +18,11 @@ function appContext() {
     readFileSync(join(__dirname, "../src", file), "utf8"), context, { filename: file },
   );
   load("naming.js");
+  load("conversion-criteria.js");
   load("app.js");
   load("chapters.js");
   load("folders.js");
+  load("audiobookshelf.js");
   vm.runInContext("render = notify = () => {}", context);
   load("room.js");
   return context;
@@ -49,7 +51,7 @@ test("review and queue use the previewed metadata path and the edited chapter la
         pattern: "{author}/{author}-{title}",
       });
       const files = ["D:/Sources/10.mp3", "D:/Sources/2.mp3", "D:/Sources/Credits.mp3"];
-      const book = newBook({ title: "Sample", files, folder: "D:/Sources" }, -1);
+      const book = newBook({ title: "Sample [Unabridged]: A Subtitle", files, folder: "D:/Sources" }, -1);
       book.tags = { author: "Edited author" };
       book.chapterEdits = {
         sort: "manual",
@@ -67,6 +69,8 @@ test("review and queue use the previewed metadata path and the edited chapter la
   assert.ok(reviewHtml.includes(path));
   assert.ok(reviewHtml.includes('data-do="openFolder:D:/samplebooks"'));
   assert.equal(job.request.output, path);
+  assert.equal(job.request.title, "Sample");
+  assert.equal(job.title, "Sample [Unabridged]: A Subtitle");
   assert.deepEqual(job.request.files, ["D:/Sources/2.mp3", "D:/Sources/10.mp3"]);
   assert.deepEqual(job.request.excludedFiles, ["D:/Sources/Credits.mp3"]);
   assert.deepEqual(job.request.chapterPlan, [{ title: "Part One", fileIndices: [0, 1] }]);
@@ -100,6 +104,44 @@ test("book editor exposes source, Google search, and confirmed output locations"
   assert.match(detected, /data-do="openBookOutput:D:\/Output\/One &amp; Two\/A Book/);
   assert.match(converted, /data-do="openBookOutput:D:\/Original Output\/A Book\.m4b"/);
   assert.match(besideSource, /data-do="openFolder:D:\/Source &amp; Audio"/);
+});
+
+test("library displays artwork while audio metadata is still pending", async () => {
+  const context = appContext();
+  vm.runInContext(
+    readFileSync(join(__dirname, "../src/details.js"), "utf8"),
+    context,
+  );
+  const result = await vm.runInContext(`
+    (async () => {
+      const book = newBook({ title: "Book", files: ["C:/Books/01.mp3"] }, 0);
+      book.companions = [];
+      books = [book];
+      view = "library";
+      const node = { dataset: { bookCover: "0" }, getAttribute: () => null };
+      document.querySelectorAll = () => [node];
+      document.querySelector = () => node;
+      paint = () => {};
+      const calls = [];
+      invoke = (command) => {
+        calls.push(command);
+        if (command === "read_book_cover")
+          return Promise.resolve({ image: "data:image/png;base64,YQ==", source: "embedded" });
+        return new Promise(() => {});
+      };
+      const placeholder = cover(book);
+      loadDisplayedBooks();
+      await scheduleCoverRead(book);
+      return JSON.stringify({
+        calls, placeholder, artwork: node.outerHTML, inspected: inspected.has(book),
+      });
+    })()
+  `, context);
+  const { calls, placeholder, artwork, inspected } = JSON.parse(result);
+  assert.deepEqual(calls, ["read_book_cover", "inspect_book"]);
+  assert.match(placeholder, /art-pending/);
+  assert.match(artwork, /<img .*src="data:image\/png;base64,YQ=="/);
+  assert.equal(inspected, false);
 });
 
 test("library views show full audiobook duration and the editor counts source formats", () => {
@@ -261,6 +303,7 @@ test("Needs conversion finds books to retry across shelves and bulk review skips
       });
       activeId = "test-library";
       books[3].history = {};
+      library.conversionCriteria = CONVERSION_CRITERIA[1];
       books[0].over = { destination: "D:/custom", pattern: "Custom - {title}" };
       jobs.push({ id: "cancelled", key: bookKey(books[2]), status: "Cancelled", request: {} });
       const disk = ["D:/fiction/Author/Novel.m4b", "E:/history/Biography/Biography.mp3"];
@@ -327,6 +370,227 @@ test("Needs conversion finds books to retry across shelves and bulk review skips
   assert.deepEqual(dispatched, ["Essay"]);
 });
 
+test("Audiobookshelf matches use folder templates, preserve offline results, and skip bulk conversion", async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`
+    (async () => {
+      globalThis.readErrors = new WeakMap();
+      globalThis.inspected = new WeakSet();
+      globalThis.folderPicker = () => "";
+      globalThis.bindFolderPicker = () => {};
+      prepareReview = async () => true;
+      refresh = () => {};
+      const template = "{author}/{title}";
+      const roots = ["Z:/Books", "Y:/Backups"].map((path) => ({ path, templates: [template] }));
+      const titles = ["A Book [Unabridged]", "Duplicate", "Duplicate", "Old Book", "Missing Author"];
+      const catalog = titles.map((title, id) => {
+        const source = "C:/Source/Book" + id + ".mp3";
+        const book = newBook({ source, title, files: [source], folder: "C:/Source" }, id);
+        book.tags = { author: id === 4 ? "" : "Author" };
+        return book;
+      });
+      const oldMatches = roots.map(({ path }) => ({
+        root: audiobookshelfRootKey(path), source: audiobookshelfSource(catalog[3]),
+        template, relative: "Author/Old Book", path: path + "/Author/Old Book",
+      }));
+      useLibrary("test", { root: "Test", groups: [], library: {}, books: catalog,
+        audiobookshelf: { roots, matches: oldMatches } });
+      let requested, opened, reviewHtml;
+      modal = (_, html) => { reviewHtml = html; };
+      invoke = async (command, args) => {
+        if (command === "match_audiobookshelf_folders") {
+          if (args.root.startsWith("Y:")) throw new Error("Offline");
+          requested = args.paths;
+          return { "Author/A Book [Unabridged]": "Z:/Books/Author/A Book [Unabridged]",
+            "Author/Duplicate": "Z:/Books/Author/Duplicate" };
+        }
+        if (command === "match_audiobookshelf_subfolders") return {};
+        if (command === "open_folder") opened = args.path;
+        else if (command === "existing_outputs") return { files: [], occupied: [] };
+      };
+      const targeted = new Set(catalog.filter((book) => book.id !== 2).map(audiobookshelfSource));
+      const scan = await scanAudiobookshelf(roots, targeted, catalog, () => true, () => {});
+      const index = updatedAudiobookshelfIndex(roots, audiobookshelfIndex, scan);
+      setAudiobookshelfIndex(JSON.parse(JSON.stringify(index)));
+      const needed = catalog.map(needsConversion);
+      await action("audiobookshelfFolders", "0");
+      await review(catalog.slice(0, 2), "checked", "X:/Output");
+      const bulk = reviewHtml;
+      await review([catalog[0]], "singleReview", "X:/Output");
+      const manual = reviewHtml;
+      catalog[0].title = "Corrected title";
+      const editedNeedsConversion = needsConversion(catalog[0]);
+      setAudiobookshelfIndex(updatedAudiobookshelfIndex(roots.slice(0, 1), index));
+      return JSON.stringify({ needed, requested, opened, bulk, manual, editedNeedsConversion,
+        offline: scan.unreachable.length, ambiguous: scan.ambiguous.length,
+        savedPaths: index.matches.map(({ path }) => path), removedRoot: needsConversion(catalog[3]) });
+    })()
+  `, context));
+  assert.deepEqual(result.needed, [false, true, true, false, true]);
+  assert.deepEqual(result.requested, ["Author/A Book", "Author/A Book [Unabridged]", "Author/Duplicate", "Author/Old Book"]);
+  assert.deepEqual(result.savedPaths, ["Y:/Backups/Author/Old Book", "Z:/Books/Author/A Book [Unabridged]"]);
+  assert.equal(result.opened, "Z:/Books/Author/A Book [Unabridged]");
+  assert.equal(result.ambiguous, 1);
+  assert.equal(result.offline, 1);
+  assert.match(result.bulk, /On Audiobookshelf/);
+  assert.match(result.manual, /1 ready/);
+  assert.doesNotMatch(result.manual, /On Audiobookshelf/);
+  assert.equal(result.editedNeedsConversion, true);
+  assert.equal(result.removedRoot, true);
+});
+
+test("changing the destination makes previously converted books eligible without clearing their LAABS history", async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`
+    (async () => {
+      prepareReview = async () => true;
+      refresh = () => {};
+      refreshCards = async () => {};
+      globalThis.readErrors = new WeakMap();
+      globalThis.folderPicker = () => "";
+      globalThis.bindFolderPicker = () => {};
+      globalThis.bookFileLabel = () => "";
+      cover = () => "";
+      prefs.autoStartQueue = false;
+      activeId = "nonfiction";
+      library = { destination: "D:/test" };
+      groups = [{ name: "Science" }];
+      group = "Science";
+      books = Array.from({ length: 7 }, (_, id) => {
+        const book = newBook({ title: "Science " + id, files: ["C:/sources/" + id + ".mp3"], folder: "C:/sources" }, id);
+        book.group = "Science";
+        book.tags = { author: "Author" };
+        book.history = { output: "D:/test/Author/Science " + id + ".m4b" };
+        return book;
+      });
+      audiobookshelfFolders = (book) => book.id === 2 ? ["Z:/ABS/matching folder"] : [];
+      let saved, html, submit;
+      modal = (_, content, action) => { html = content; submit = action; };
+      invoke = async (command, args) => {
+        if (command === "save_project") { saved = args.project; return; }
+        if (command !== "existing_outputs") return;
+        const files = args.paths.filter((path) => path.startsWith("D:/test") || /Science [01]\\.m4b$/.test(path));
+        const unavailable = args.paths.filter((path) => path.startsWith("Z:/ABS") && /Science 6\\.m4b$/.test(path));
+        return { files, occupied: files, unavailable };
+      };
+      await refreshExisting();
+      const initial = filteredBooks().map((book) => book.id);
+      library.destination = "Z:/ABS";
+      await refreshExisting();
+      const pending = filteredBooks().map((book) => book.id);
+      const badges = bookCollection(books);
+      const unknown = libraryConversionBucket(books[6]);
+      library.conversionCriteria = CONVERSION_CRITERIA[1];
+      await saveLibrary();
+      const historyMode = filteredBooks().map((book) => book.id);
+      await review(books, "review");
+      const legacyReview = html;
+      useLibrary(activeId, saved);
+      const restored = library.conversionCriteria;
+      library.conversionCriteria = CONVERSION_CRITERIA[0];
+      await refreshExisting();
+      await review(books, "review");
+      const destinationReview = html;
+      submit({ destination: "" });
+      return JSON.stringify({ initial, pending, badges, unknown, historyMode, restored, legacyReview, destinationReview,
+        historyRetained: books.every((book) => book.history.output.startsWith("D:/test")),
+        queued: jobs.map((job) => job.title) });
+    })()
+  `, context));
+  assert.deepEqual(result.initial, []);
+  assert.deepEqual(result.pending, [3, 4, 5]);
+  assert.match(result.badges, /LAABS/);
+  assert.match(result.badges, /Output missing/);
+  assert.match(result.badges, /Output unavailable/);
+  assert.equal(result.unknown, "unknown");
+  assert.deepEqual(result.historyMode, []);
+  assert.equal(result.restored, "Never converted and missing from destination");
+  assert.match(result.legacyReview, /0 ready/);
+  assert.match(result.destinationReview, /3 ready.*4 skipped/);
+  assert.match(result.destinationReview, /Output destination could not be checked/);
+  assert.deepEqual(result.queued, ["Science 3", "Science 4", "Science 5"]);
+  assert.ok(result.historyRetained);
+});
+
+test("Audiobookshelf falls back to author subfolders and retains recursive matches after reload", async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`
+    (async () => {
+      globalThis.readErrors = new WeakMap();
+      globalThis.inspected = new WeakSet();
+      const catalog = ["Direct", "Nested", "Duplicate", "Duplicate", "Missing"].map((title, id) => {
+        const source = "C:/Source/" + id + ".mp3";
+        const book = newBook({ source, title, files: [source], folder: "C:/Source" }, id);
+        book.tags = { author: id === 4 ? "" : "Author" };
+        return book;
+      });
+      const roots = [{ path: "Z:/Books", templates: ["{author}/{title}", "{author}/{series}/{author} - {title}"] }];
+      useLibrary("test", { root: "Test", groups: [], library: {}, books: catalog });
+      let fallback;
+      invoke = async (command, args) => {
+        if (command === "match_audiobookshelf_folders") return { "Author/Direct": "Z:/Books/Author/Direct" };
+        if (command === "match_audiobookshelf_subfolders") {
+          fallback = args.paths;
+          return {
+            "Author/Author - Nested": ["Z:/Books/Author/Series 1/Volume 2/Author - Nested"],
+            "Author/Duplicate": ["Z:/Books/Author/Series 2/Duplicate"],
+          };
+        }
+      };
+      const targeted = new Set(catalog.filter((book) => book.id !== 3).map(audiobookshelfSource));
+      const scan = await scanAudiobookshelf(roots, targeted, catalog, () => true, () => {});
+      const index = updatedAudiobookshelfIndex(roots, audiobookshelfIndex, scan);
+      setAudiobookshelfIndex(JSON.parse(JSON.stringify(index)));
+      const folders = catalog.map(audiobookshelfFolders);
+      catalog[1].over.author = "Another Author";
+      return JSON.stringify({ fallback, folders, ambiguous: scan.ambiguous.length,
+        corrected: audiobookshelfFolders(catalog[1]), saved: index.matches });
+    })()
+  `, context));
+  assert.deepEqual(result.fallback, ["Author/Nested", "Author/Author - Nested", "Author/Duplicate", "Author/Author - Duplicate"]);
+  assert.deepEqual(result.folders, [["Z:/Books/Author/Direct"], ["Z:/Books/Author/Series 1/Volume 2/Author - Nested"], [], [], []]);
+  assert.equal(result.saved.find((match) => match.recursive).template, "{author}/{series}/{author} - {title}");
+  assert.equal(result.ambiguous, 1);
+  assert.deepEqual(result.corrected, []);
+});
+
+test("Excluded books stay out of Needs conversion and get their own paginated section in All visible", () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`
+    (() => {
+      activeId = "test-library";
+      globalThis.readErrors = new WeakMap();
+      globalThis.bookFileLabel = () => "";
+      cover = () => "";
+      books = ["Converted book", ...Array.from({ length: 19 }, (_, i) => "Pending " + i),
+        "Excluded book", "Hidden book"].map((title, id) => newBook({ title,
+          files: ["C:/input/" + title + ".mp3"], folder: "C:/input" }, id));
+      books[0].history = {};
+      library.conversionCriteria = CONVERSION_CRITERIA[1];
+      books[20].on = false;
+      books[21].hidden = true;
+      const needed = filteredBooks().map((book) => book.title);
+      filter = "All statuses";
+      prefs.libraryPageSize = 20;
+      const first = results();
+      page = 1;
+      const second = results();
+      filter = "Excluded";
+      const excluded = filteredBooks().map((book) => book.title);
+      books[20].on = true;
+      filter = NEEDS_CONVERSION;
+      const restored = filteredBooks().map((book) => book.title);
+      return JSON.stringify({ needed, first, second, excluded, restored });
+    })()
+  `, context));
+  assert.equal(result.needed.length, 19);
+  assert.doesNotMatch(result.first, /Excluded book|Hidden book/);
+  assert.match(result.second, /<h2>Excluded<\/h2>[\s\S]*Excluded book/);
+  assert.doesNotMatch(result.second, /<h2>Converted<\/h2>|<h2>Needs conversion<\/h2>/);
+  assert.deepEqual(result.excluded, ["Excluded book"]);
+  assert.ok(result.restored.includes("Excluded book"));
+});
+
 test("All visible groups conversion results in separate grid and list sections by default", () => {
   const context = appContext();
   const result = vm.runInContext(`
@@ -341,6 +605,7 @@ test("All visible groups conversion results in separate grid and list sections b
           files: ["C:/input/" + title + ".mp3"], folder: "C:/input" }, id));
       books[0].history = {};
       books[20].history = {};
+      library.conversionCriteria = CONVERSION_CRITERIA[1];
       const firstPage = libraryView();
       page = 1;
       const secondPage = results();
@@ -360,6 +625,217 @@ test("All visible groups conversion results in separate grid and list sections b
   assert.equal((list.match(/class="table"/g) || []).length, 2);
   assert.doesNotMatch(ungrouped, /class="conversion-bucket"/);
   assert.ok(ungrouped.indexOf("First converted") < ungrouped.indexOf("Pending 0"));
+});
+
+test("library sorts the full cached collection before pagination and keeps unknown values last", () => {
+  const context = appContext();
+  const result = JSON.parse(vm.runInContext(`
+    (() => {
+      activeId = "test-library";
+      filter = "All statuses";
+      prefs.groupByConversion = false;
+      globalThis.readErrors = new WeakMap();
+      globalThis.bookFileLabel = () => "";
+      cover = () => "";
+      invoke = () => { throw new Error("View must not read the filesystem"); };
+      books = [
+        ["Book 10", "Zoe", 100], ["Book 2", "Ada", 300], ["Book 1", "", null],
+        ...Array.from({ length: 12 }, (_, index) => ["Other " + index, "Mary", 200]),
+      ].map(([title, author, folderModifiedAt], id) => {
+        const book = newBook({ title, folder: "C:/books/" + title,
+          files: ["C:/books/" + title + "/01.mp3"], folderModifiedAt }, id);
+        book.tags = { author };
+        return book;
+      });
+      const orders = LIBRARY_SORTS.map((sort) => {
+        prefs.librarySort = sort;
+        return sortedLibraryBooks(books).map((book) => book.title);
+      });
+      prefs.librarySort = "Title (A-Z)";
+      prefs.libraryPageSize = "10";
+      const first = results();
+      page = 1;
+      const second = results();
+      grid = false;
+      const list = results();
+      return JSON.stringify({ orders, first, second, list, ids: books.map((book) => book.id) });
+    })()
+  `, context));
+  assert.deepEqual(result.orders[0].slice(0, 3), ["Book 1", "Book 2", "Book 10"]);
+  assert.deepEqual(result.orders[1].slice(-3), ["Book 10", "Book 2", "Book 1"]);
+  assert.equal(result.orders[2][0], "Book 2");
+  assert.equal(result.orders[3][0], "Book 10");
+  assert.equal(result.orders[2].at(-1), "Book 1");
+  assert.equal(result.orders[3].at(-1), "Book 1");
+  assert.equal(result.orders[4][0], "Book 2");
+  assert.equal(result.orders[5][0], "Book 10");
+  assert.equal(result.orders[4].at(-1), "Book 1");
+  assert.equal(result.orders[5].at(-1), "Book 1");
+  assert.match(result.first, /1-10 of 15/);
+  assert.match(result.second, /11-15 of 15/);
+  assert.match(result.list, /11-15 of 15/);
+  assert.deepEqual(result.ids, Array.from({ length: 15 }, (_, id) => id));
+});
+
+test("saved folder dates backfill once and metadata indexing reuses cached books", async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`
+    (async () => {
+      activeId = "test-library";
+      view = "library";
+      books = ["One", "Two", "Three"].map((title, id) => newBook({ title,
+        source: "C:/books/" + title, folder: id < 2 ? "C:/books/A" : "C:/books/B",
+        files: ["C:/books/" + title + ".mp3"] }, id));
+      for (const book of books) delete book.folderModifiedAt;
+      const requests = [];
+      invoke = async (command, args) => { requests.push([command, args]); return [300, 100]; };
+      const migrated = await backfillFolderDates(books);
+      const again = await backfillFolderDates(books);
+      const fresh = planLibraryRefresh(books, books.map((book) => ({ ...book, folderModifiedAt: 400 })));
+      books[0].metadataCached = true;
+      books[0].tags = { author: "Cached" };
+      const reads = [];
+      globalThis.scheduleRead = async (book) => { reads.push(book.id); book.metadataCached = true; dirtyLibraryMetadata.add(book); };
+      let saves = 0;
+      saveLibrary = async () => { saves++; for (const book of books) dirtyLibraryMetadata.delete(book); };
+      await scanOutputMetadata(books, existCheck);
+      await scanOutputMetadata(books, existCheck);
+      return JSON.stringify({ migrated, again, requests, dates: books.map((b) => b.folderModifiedAt),
+        refreshed: fresh.next.map((b) => b.folderModifiedAt), changed: fresh.changed, reads, saves });
+    })()
+  `, context));
+  assert.equal(result.migrated, true);
+  assert.equal(result.again, false);
+  assert.deepEqual(result.requests, [["folder_modified_dates", { folders: ["C:/books/A", "C:/books/B"] }]]);
+  assert.deepEqual(result.dates, [300, 300, 100]);
+  assert.deepEqual(result.refreshed, [400, 400, 400]);
+  assert.equal(result.changed, 3);
+  assert.deepEqual(result.reads, [1, 2]);
+  assert.equal(result.saves, 1);
+});
+
+test("opening saved libraries rescans, preserves edits and covers, and keeps offline books", async () => {
+  const context = appContext();
+  vm.runInContext(readFileSync(join(__dirname, "../src/details.js"), "utf8"), context);
+  const result = JSON.parse(await vm.runInContext(`
+    (async () => {
+      window.scrollTo = () => {};
+      const row = (title) => ({ title, source: "C:/books/" + title,
+        folder: "C:/books/" + title, files: ["C:/books/" + title + "/01.mp3"],
+        folderModifiedAt: 100, companions: [], history: null });
+      const original = newBook(row("Existing"), 0);
+      Object.assign(original, { title: "Edited title", editedTitle: true, hidden: true,
+        metadataCached: true, tags: { audioFiles: [], author: "Cached author" },
+        coverPath: "C:/covers/edited.jpg" });
+      const missing = newBook(row("Missing"), 1);
+      let saved = { version: 3, source: "C:/books", root: "Books",
+        books: [original, missing], groups: [], library: {} };
+      thumbnails.set(original, "original-image");
+      coverSources.set(original, "embedded");
+      customArt.set(original, "custom-image");
+      let scans = 0;
+      let saves = 0;
+      let unavailable = false;
+      let notice = "";
+      notify = (value) => { notice = value; };
+      invoke = async (command) => {
+        if (command === "load_project") return structuredClone(saved);
+        if (command === "load_audiobookshelf_index") return null;
+        if (command === "scan_library") {
+          scans++;
+          if (unavailable) throw new Error("Offline");
+          return [row("New"), row("Existing")];
+        }
+        throw new Error("Unexpected command: " + command);
+      };
+      markLast = refreshExisting = async () => {};
+      refresh = () => {};
+      saveLibrary = async () => { saves++; saved.books = structuredClone(books); };
+      await openSaved("library-id");
+      const existingBook = books.find((book) => book.key === original.key);
+      const first = { titles: books.map((book) => book.title), ids: books.map((book) => book.id),
+        image: thumbnails.get(existingBook), custom: customArt.get(existingBook),
+        source: coverSources.get(existingBook), metadata: existingBook.metadataCached,
+        hidden: existingBook.hidden, notice, freshCover: thumbnails.has(books[0]) };
+      view = "home";
+      await action("library");
+      unavailable = true;
+      view = "home";
+      await openSaved("library-id");
+      return JSON.stringify({ first, scans, saves, offline: books.map((book) => book.title), notice });
+    })()
+  `, context));
+  assert.deepEqual(result.first.titles, ["New", "Edited title", "Missing"]);
+  assert.deepEqual(result.first.ids, [0, 1, 2]);
+  assert.equal(result.first.image, "original-image");
+  assert.equal(result.first.custom, "custom-image");
+  assert.equal(result.first.source, "embedded");
+  assert.equal(result.first.metadata, true);
+  assert.equal(result.first.hidden, true);
+  assert.equal(result.first.freshCover, false);
+  assert.match(result.first.notice, /review removals/);
+  assert.equal(result.scans, 3);
+  assert.equal(result.saves, 1);
+  assert.deepEqual(result.offline, result.first.titles);
+  assert.match(result.notice, /unavailable/);
+});
+
+test("title cleanup saves app and library defaults and recognizes legacy outputs", async () => {
+  const context = appContext();
+  const result = await vm.runInContext(`
+    (async () => {
+      const controls = { value: "", checked: false, addEventListener() {} };
+      const form = {
+        dataset: {}, elements: new Proxy({}, { get: () => controls }),
+        querySelectorAll: () => [], querySelector: () => null,
+      };
+      panel.querySelector = (selector) => ({ form, "[name=source]": controls })[selector];
+      folderPicker = () => "";
+      bindFolderPicker = applyTheme = () => {};
+      readFolders = () => [];
+      bindNamingField = () => () => {};
+      syncEngineConfig = checkMediaToolsWarning = refreshExisting = async () => {};
+      updatePreferences = async (next) => { prefs = next; };
+      saveLibrary = async () => {};
+      let html, save;
+      modal = (_, body, submit) => { html = body; save = submit; };
+
+      activeId = "library";
+      const book = newBook({ title: "A/B [Unabridged]: Subtitle", files: ["D:/Book.mp3"] }, 0);
+      Object.assign(prefs, { destination: "D:/Output", pattern: "{title}" });
+      const currentPath = output(book);
+      const oldPath = "D:/Output/A_B [Unabridged]_ Subtitle.m4b";
+      existing.add(pathKey(oldPath));
+      const detected = existingOutput(book, true);
+      settingsForm("app");
+      const appHtml = html;
+      settingsForm("defaults");
+      const libraryHtml = html;
+      const enabled = Object.fromEntries(titleCleanupKeys.map((key) => [key, "on"]));
+      settingsForm("app");
+      await save({ ...enabled, destination: "D:/Output", pattern: "{title}", removeTitleSubtitle: "" });
+      const appPath = output(book);
+      settingsForm("defaults");
+      const inheritedHtml = html;
+      await save({ ...enabled, removeAbridgedLabels: "" });
+      const libraryPath = output(book);
+      settingsForm("defaults");
+      return { currentPath, detected, appHtml, libraryHtml, inheritedHtml,
+        librarySavedHtml: html, appPath, libraryPath };
+    })()
+  `, context);
+  assert.equal(result.currentPath, "D:/Output/AB.m4b");
+  assert.equal(result.detected, "D:/Output/A_B [Unabridged]_ Subtitle.m4b");
+  for (const html of [result.appHtml, result.libraryHtml]) {
+    assert.match(html, /<legend>Title cleanup<\/legend>/);
+    for (const name of ["removeInvalidTitleCharacters", "removeAbridgedLabels", "removeTitleSubtitle", "limitTitleLength"])
+      assert.ok(html.includes(`name="${name}" checked`));
+  }
+  assert.doesNotMatch(result.inheritedHtml, /name="removeTitleSubtitle" checked/);
+  assert.equal(result.appPath, "D:/Output/AB Subtitle.m4b");
+  assert.match(result.librarySavedHtml, /name="removeTitleSubtitle" checked/);
+  assert.doesNotMatch(result.librarySavedHtml, /name="removeAbridgedLabels" checked/);
+  assert.equal(result.libraryPath, "D:/Output/AB [Unabridged].m4b");
 });
 
 test("Book Details prefills inherited text and saves edited metadata and naming", async () => {
