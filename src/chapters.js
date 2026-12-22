@@ -325,16 +325,18 @@ function editChapters(book) {
     <input type="hidden" name="chapterDraft">
     </div>`, async ({ chapterDraft }) => {
     const { source, ...next } = JSON.parse(chapterDraft);
+    const filesChanged = removed.size !== previouslyRemoved.size || [...removed].some((file) => !previouslyRemoved.has(pathKey(file)));
     if (activeId && book.id !== -1) {
       await saveLibrary(books.map((entry) => entry === book
-        ? { ...book, chapter: source, chapterSourceChosen: true, chapterEdits: next }
+        ? { ...book, chapter: source, chapterSourceChosen: true, chapterEdits: next, metadataCached: filesChanged ? false : book.metadataCached }
         : entry));
     }
     Object.assign(book, { chapter: source, chapterSourceChosen: true, chapterEdits: next });
-    if (removed.size !== previouslyRemoved.size || [...removed].some((file) => !previouslyRemoved.has(pathKey(file)))) {
+    if (filesChanged) {
       inspected.delete(book);
+      book.metadataCached = false;
       readErrors.delete(book);
-      thumbnails.delete(book);
+      invalidateArtwork(book);
       await scheduleRead(book, true);
     }
     await refreshExisting();

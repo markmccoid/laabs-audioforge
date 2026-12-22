@@ -34,8 +34,9 @@ function updatePreferences(preferences) {
   const write = preferenceWrites
     .catch(() => {})
     .then(async () => {
-      await invoke("save_preferences", { preferences });
-      prefs = preferences;
+      const next = typeof preferences === "function" ? preferences(prefs) : preferences;
+      await invoke("save_preferences", { preferences: next });
+      prefs = next;
     });
   preferenceWrites = write;
   return write;
@@ -56,6 +57,8 @@ function saveLibrary(snapshot = books) {
     time: Date.now(),
     folder: originalFolder,
   };
+  const cachedTags = snapshot.filter((book) => dirtyLibraryMetadata.has(book))
+    .map((book) => [book, book.tags]);
   const project = structuredClone({
     version: 3,
     root,
@@ -68,6 +71,8 @@ function saveLibrary(snapshot = books) {
     .catch(() => {})
     .then(async () => {
       await invoke("save_project", { id, card, project });
+      for (const [book, tags] of cachedTags)
+        if (book.tags === tags) dirtyLibraryMetadata.delete(book);
       await refreshCards();
     });
   projectWrites = write;
@@ -79,7 +84,10 @@ function useLibrary(id, project) {
   originalFolder = project.source;
   root = project.root;
   books = project.books;
+  setAudiobookshelfIndex(project.audiobookshelf);
   existing.clear();
+  checkedOutputs.clear();
+  unavailableOutputs.clear();
   for (const book of books)
     book.folderSource ??= Boolean(
       book.source && pathKey(book.source) === pathKey(book.folder),
@@ -119,40 +127,69 @@ async function openSaved(id) {
         book.folderSource = path === book.folder;
       }
     }
-    if (project.version < 3) {
-      try {
-        const scanned = await invoke("scan_library", {
-          root: project.source,
-          flat: prefs.flat,
-          nested: prefs.nested,
-        });
-        const sources = new Map(
-          scanned.map((row) => [pathKey(row.source), row]),
-        );
-        for (const book of project.books) {
-          const row = sources.get(pathKey(book.source || book.folder));
-          if (!row) continue;
-          const files = new Set(row.files.map(pathKey));
-          if (
-            files.size !== book.files.length ||
-            !book.files.every((file) => files.has(pathKey(file)))
-          )
-            continue;
-          book.companions = row.companions;
-          book.history = row.history;
-        }
-      } catch {
-        notify("Source folder unavailable. Showing the saved library.");
+    let refreshed = project.version < 3;
+    for (const book of project.books) {
+      if (!book.key) {
+        book.key = crypto.randomUUID();
+        refreshed = true;
       }
+      book.metadataCached ??= Array.isArray(book.tags?.audioFiles);
     }
+    loading = "Scanning " + project.root + ".";
+    render();
+    let message = "";
+    try {
+      const found = await invoke("scan_library", {
+        root: project.source,
+        flat: prefs.flat,
+        nested: prefs.nested,
+      });
+      // Opening is non-destructive. The explicit Refresh library action still
+      // lets users review removals, including drives that are only partly online.
+      const plan = planLibraryRefresh(project.books, found, { preserveMissing: true });
+      project.books = plan.next;
+      // Retry previously unavailable/no-art sources on a successful scan,
+      // while preserving actual cached images.
+      for (const book of project.books)
+        if (coverSources.get(book) === null) coverSources.delete(book);
+      refreshed ||= Boolean(plan.added || plan.changed);
+      if (plan.missing.length || plan.lostTracks.length)
+        message = "Missing books or audio files were kept. Use Refresh library to review removals.";
+    } catch {
+      message = "Source folder unavailable. Showing the saved library.";
+    }
+    refreshed = (await backfillFolderDates(project.books)) || refreshed;
+    project.audiobookshelf = await invoke("load_audiobookshelf_index", { id });
     useLibrary(id, project);
+    loading = "";
     render();
     window.scrollTo(0, 0);
     await markLast(id);
+    if (refreshed) await saveLibrary();
     await refreshExisting();
     refresh();
+    if (message) notify(message);
   } finally {
+    if (loading) {
+      loading = "";
+      render();
+    }
     projectOpening = false;
+  }
+}
+
+async function backfillFolderDates(entries) {
+  const missing = entries.filter((book) => !Object.hasOwn(book, "folderModifiedAt"));
+  if (!missing.length) return false;
+  const folders = [...new Set(missing.map((book) => book.folder).filter(Boolean))];
+  try {
+    const dates = await invoke("folder_modified_dates", { folders });
+    const byFolder = new Map(folders.map((folder, index) => [folder, dates[index]]));
+    for (const book of missing) book.folderModifiedAt = byFolder.get(book.folder) ?? null;
+    return true;
+  } catch {
+    // The saved library must remain usable without its source drive.
+    return false;
   }
 }
 
@@ -192,6 +229,7 @@ function confirmForget(id) {
       if (activeId === id) {
         activeId = originalFolder = root = "";
         books = groups = [];
+        setAudiobookshelfIndex();
         library = {};
         editing = null;
         selected.clear();
@@ -253,6 +291,9 @@ async function importAudio(mode) {
           groups: [],
           library: {},
         });
+        loading = "";
+        window.scrollTo(0, 0);
+        render();
         await saveLibrary();
         await markLast(activeId);
       } else {
@@ -306,12 +347,16 @@ async function findExisting(paths, strict = false) {
   return {
     files: new Set(found.flatMap((batch) => batch.files.map(pathKey))),
     occupied: new Set(found.flatMap((batch) => batch.occupied.map(pathKey))),
+    unavailable: new Set(found.flatMap((batch) => (batch.unavailable || []).map(pathKey))),
   };
 }
 
-function updateExisting(paths, files) {
+function updateExisting(paths, files, unavailable = new Set()) {
   for (const path of paths) {
     const key = pathKey(path);
+    checkedOutputs.add(key);
+    if (unavailable.has(key)) unavailableOutputs.add(key);
+    else unavailableOutputs.delete(key);
     if (files.has(key)) existing.add(key);
     else existing.delete(key);
   }
@@ -319,10 +364,10 @@ function updateExisting(paths, files) {
 
 async function refreshBookOutputs(book) {
   const paths = outputCandidates(book);
-  const { files } = await findExisting(paths);
+  const { files, unavailable } = await findExisting(paths);
   if (books[book.id] !== book && solo !== book) return;
   const checked = new Set(paths);
-  updateExisting(outputCandidates(book).filter((path) => checked.has(path)), files);
+  updateExisting(outputCandidates(book).filter((path) => checked.has(path)), files, unavailable);
 }
 
 async function refreshExisting() {
@@ -331,19 +376,29 @@ async function refreshExisting() {
   const paths = [...libraryBooks, ...(solo ? [solo] : [])].flatMap(
     (book) => outputCandidates(book),
   );
-  const { files } = await findExisting(paths);
+  const { files, unavailable } = await findExisting(paths);
   if (check !== existCheck || libraryBooks !== books) return;
-  updateExisting(paths, files);
+  updateExisting(paths, files, unavailable);
   if (view === "library")
     scanOutputMetadata(libraryBooks, check).catch((error) => notify(errorMessage(error)));
 }
 
 async function scanOutputMetadata(libraryBooks, check) {
-  // Keep visible and interactive reads ahead of the background scan.
-  for (const book of libraryBooks) {
-    if (check !== existCheck || view !== "library" || books !== libraryBooks) return;
-    if (!inspected.has(book) && outputCandidates(book).length)
-      await scheduleRead(book);
+  // Index all titles/authors, including books without configured output folders.
+  // Keep visible and interactive reads ahead of the background index, and
+  // persist completed metadata in the existing saved library snapshot.
+  const pending = libraryBooks.filter((book) => !book.metadataCached);
+  const id = activeId;
+  if (pending.length) indexingLibrary = libraryBooks;
+  try {
+    for (const book of pending) {
+      if (check !== existCheck || view !== "library" || books !== libraryBooks) break;
+      if (!book.metadataCached) await scheduleRead(book);
+    }
+  } finally {
+    if (check === existCheck && indexingLibrary === libraryBooks) indexingLibrary = null;
+    if (activeId === id && books === libraryBooks && libraryBooks.some((book) => dirtyLibraryMetadata.has(book)))
+      await saveLibrary();
   }
 }
 
@@ -407,17 +462,18 @@ async function review(
     const candidates = bulk ? outputCandidates(book, selection.files) : [];
     return { book, path, s, resolvedMode, selection, candidates };
   });
-  const checkedPaths = targeted.flatMap(({ path, resolvedMode, candidates }) =>
-    resolvedMode === "update-in-place" ? candidates : [...candidates, path],
-  );
-  const found = await findExisting(checkedPaths, true);
+  const checkedPaths = targeted.filter(({ book }) => !bulk || !audiobookshelfFolders(book).length)
+    .flatMap(({ path, resolvedMode, candidates }) =>
+      resolvedMode === "update-in-place" ? candidates : [...candidates, path],
+    );
+  const found = await findExisting(checkedPaths, !bulk);
   if (
     reviewing !== session ||
     session.view !== view ||
     session.projectId !== activeId
   )
     return;
-  updateExisting(checkedPaths.filter(Boolean), found.files);
+  updateExisting(checkedPaths.filter(Boolean), found.files, found.unavailable);
   refresh();
   const taken = new Set(jobs.filter(isPending).map((job) => pathKey(job.path)));
   const sources = knownSourceKeys(list);
@@ -433,10 +489,14 @@ async function review(
     else if (!book.on) reason = "Excluded book";
     else if (mode === "review" && groupOf(book)?.disabled)
       reason = "Excluded bookshelf";
+    else if (bulk && audiobookshelfFolders(book).length)
+      reason = "On Audiobookshelf";
     else if (candidates.some((candidate) => found.files.has(pathKey(candidate))))
       reason = "Output already exists";
-    else if (book.history && bulk)
+    else if (bulk && historyBlocksConversion(book.history, library.conversionCriteria, resolvedMode === "update-in-place"))
       reason = "Previously converted with LAABS";
+    else if (bulk && [...candidates, path].filter(Boolean).some((candidate) => found.unavailable.has(pathKey(candidate))))
+      reason = "Output destination could not be checked";
     else if (readErrors.has(book)) reason = "Source unavailable or unreadable";
     else if (!selection.files.length) reason = "At least one source file is required";
     else if (resolvedMode === "update-in-place" && book.files.length !== 1)
@@ -482,7 +542,7 @@ async function review(
         files: selection.files,
         excludedFiles: book.files.filter((file) => !included.has(file)),
         output: path,
-        title: book.title,
+        title: resolvedMode === "update-in-place" ? book.title : namingTokens(book, s).title,
         author: s.author,
         genre: s.genre,
         clearGenre: book.over?.genre === "",
@@ -730,8 +790,9 @@ async function refreshCompletedBookHistory(job) {
   if (book.id !== -1 && job.projectId !== activeId) return;
   if (job.request.mode === "update-in-place") {
     inspected.delete(book);
+    book.metadataCached = false;
     readErrors.delete(book);
-    thumbnails.delete(book);
+    invalidateArtwork(book);
   }
   try {
     const extras = await invoke("book_extras", {
@@ -772,7 +833,12 @@ function onJobUpdate(update) {
   if (update.status === "Done") {
     job.output = update.output || job.path;
     job.outputStats = update.outputStats;
-    if (job.request.mode !== "update-in-place") existing.add(pathKey(job.output));
+    if (job.request.mode !== "update-in-place") {
+      const key = pathKey(job.output);
+      existing.add(key);
+      checkedOutputs.add(key);
+      unavailableOutputs.delete(key);
+    }
     void refreshCompletedBookHistory(job);
   }
   if (statusChanged) {
@@ -1030,8 +1096,9 @@ async function rescanLibrary() {
     // Retry offline sources and refresh visible metadata even if paths match.
     for (const book of books) {
       inspected.delete(book);
+      book.metadataCached = false;
       readErrors.delete(book);
-      thumbnails.delete(book);
+      invalidateArtwork(book);
     }
     await refreshExisting();
     if (!currentScan()) return;
@@ -1045,7 +1112,7 @@ async function rescanLibrary() {
   );
 }
 
-function planLibraryRefresh(previous, found) {
+function planLibraryRefresh(previous, found, { preserveMissing = false } = {}) {
   const bySource = new Map(
     previous.map((b) => [pathKey(b.source || b.folder), b]),
   );
@@ -1057,11 +1124,15 @@ function planLibraryRefresh(previous, found) {
   const kept = new Set();
   const lostTracks = [];
   let changed = 0;
+  let added = 0;
   const next = found.map((item, index) => {
     const fresh = newBook(item, index);
     const old =
       bySource.get(pathKey(item.source)) || byFile.get(pathKey(item.source));
-    if (!old || kept.has(old)) return fresh;
+    if (!old || kept.has(old)) {
+      added++;
+      return fresh;
+    }
     kept.add(old);
     const inputs = new Map(item.files.map((file) => [pathKey(file), file]));
     const ordered = [];
@@ -1074,12 +1145,16 @@ function planLibraryRefresh(previous, found) {
         lostTracks.push(old.title + " - " + relativePath(file, old.folder));
       }
     }
+    const filesChanged = ordered.length !== old.files.length || inputs.size > 0;
+    if (preserveMissing && ordered.length !== old.files.length)
+      return { ...old, id: index };
+    const folderChanged = old.folderModifiedAt !== (item.folderModifiedAt ?? null);
     if (
-      ordered.length !== old.files.length ||
-      inputs.size ||
+      filesChanged ||
       JSON.stringify(old.history ?? null) !==
         JSON.stringify(item.history ?? null) ||
-      JSON.stringify(old.companions) !== JSON.stringify(item.companions)
+      JSON.stringify(old.companions) !== JSON.stringify(item.companions) ||
+      folderChanged
     )
       changed++;
     const customOrder = old.customOrder;
@@ -1092,12 +1167,27 @@ function planLibraryRefresh(previous, found) {
       companions: item.companions,
       history: item.history,
       folder: item.folder,
+      folderModifiedAt: item.folderModifiedAt ?? null,
+      metadataCached: !filesChanged && !folderChanged && old.metadataCached,
       files: customOrder ? [...ordered, ...inputs.values()] : item.files,
-      detected: fresh.detected,
+      detected: filesChanged ? fresh.detected : old.detected ?? fresh.detected,
       chapter: old.chapterSourceChosen || old.chapter !== old.detected
-        ? old.chapter : fresh.chapter,
+        ? old.chapter : filesChanged ? fresh.chapter : old.chapter ?? fresh.chapter,
     };
   });
   const missing = previous.filter((b) => !kept.has(b));
-  return { next, added: next.length - kept.size, changed, missing, lostTracks };
+  if (preserveMissing) {
+    next.push(...missing.map((book, offset) => ({ ...book, id: next.length + offset })));
+    // A changed grouping rule can move existing files into a different book.
+    // Do not add duplicate sources while retaining the old books for review.
+    const previousKeys = new Set(previous.map(bookKey));
+    const retainedFiles = new Set(next.filter((book) => previousKeys.has(bookKey(book))).flatMap((book) => book.files.map(pathKey)));
+    const safe = next.filter((book) => {
+      if (previousKeys.has(bookKey(book)) || !book.files.some((file) => retainedFiles.has(pathKey(file)))) return true;
+      added--;
+      return false;
+    });
+    return { next: safe.map((book, id) => ({ ...book, id })), added, changed, missing, lostTracks };
+  }
+  return { next, added, changed, missing, lostTracks };
 }

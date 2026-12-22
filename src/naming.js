@@ -13,6 +13,13 @@
     format: "Format",
   };
   const TOKEN_NAMES = Object.keys(TOKEN_LABELS);
+  const TITLE_CLEANUP_FIELDS = {
+    removeInvalidTitleCharacters: "Remove filename characters Windows and Mac disallow",
+    removeAbridgedLabels: "Remove Abridged / Unabridged labels",
+    removeTitleSubtitle: "Remove subtitle after a colon",
+    limitTitleLength: "Limit title to 50 characters",
+  };
+  const INVALID_FILENAME_CHARACTERS = /[<>:"/\\|?*\x00-\x1f]/g;
   const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
 
   function escapeHtml(value) {
@@ -25,7 +32,7 @@
 
   function pathPart(value, fallback = "output") {
     let clean = String(value ?? "")
-      .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+      .replace(INVALID_FILENAME_CHARACTERS, "_")
       .trim()
       .replace(/[. ]+$/, "");
     if (!clean || clean === "." || clean === "..") clean = fallback;
@@ -71,13 +78,34 @@
     return value;
   }
 
+  function cleanOutputTitle(title, settings) {
+    let cleaned = title;
+    if (settings.removeTitleSubtitle !== false) {
+      cleaned = cleaned.split(":", 1)[0].trim() || cleaned;
+    }
+    if (settings.removeAbridgedLabels !== false) {
+      const bracketedLabel = /(?:\s+[-–—])?\s*(?:\(\s*(?:unabridged|abridged)\s*\)|\[\s*(?:unabridged|abridged)\s*\])\s*/gi;
+      cleaned = cleaned
+        .replace(bracketedLabel, " ")
+        .trim()
+        .replace(/(?:^|\s+(?:[-–—]\s*)?|[–—]\s*)(?:unabridged|abridged)(?=\s*:|$)/gi, "")
+        .replace(/\s+:/g, ":")
+        .trim();
+    }
+    if (settings.removeInvalidTitleCharacters !== false)
+      cleaned = cleaned.replace(INVALID_FILENAME_CHARACTERS, "").replace(/\s{2,}/g, " ").trim();
+    if (settings.limitTitleLength !== false)
+      cleaned = Array.from(cleaned).slice(0, 50).join("").trimEnd();
+    return cleaned || "Audiobook";
+  }
+
   function namingTokens(book = {}, settings = {}) {
     const tags = book.tags || {};
     const value = (name, fallback = "") =>
       String(settings[name] ?? book[name] ?? tags[name] ?? fallback).trim();
     return {
       author: value("author"),
-      title: value("title") || book.originalTitle || "Audiobook",
+      title: cleanOutputTitle(value("title") || book.originalTitle || "", settings),
       series: value("series") || value("seriesTitle"),
       seriespart: value("seriespart") || value("seriesPart"),
       narrator: value("narrator"),
@@ -99,8 +127,7 @@
       : "m4b";
   }
 
-  function resolveNamingPattern(folder, pattern, tokens = {}) {
-    const value = validateNamingPattern(pattern);
+  function resolvePathSegments(value, tokens) {
     const segments = [];
     for (const rawSegment of value.split(/[\\/]+/)) {
       if (!rawSegment) continue;
@@ -110,6 +137,26 @@
       const safe = pathPart(expanded, "");
       if (safe) segments.push(safe);
     }
+    return segments;
+  }
+
+  function compileFolderTemplate(pattern) {
+    const value = validateNamingPattern(pattern);
+    const required = Array.from(value.matchAll(/\{([^{}]+)\}/g),
+      (match) => match[1].trim().toLowerCase());
+    if (!required.length || required.some((name) => ["ext", "format"].includes(name)))
+      throw new Error("Use a book metadata token such as {title}. File format tokens are only for filenames.");
+    return (tokens) => {
+      if (required.some((name) => !String(tokenValue(tokens, name)).trim())) return "";
+      const segments = resolvePathSegments(value, tokens);
+      return segments.length === value.split(/[\\/]+/).filter(Boolean).length
+        ? segments.join("/")
+        : "";
+    };
+  }
+
+  function resolveNamingPattern(folder, pattern, tokens = {}) {
+    const segments = resolvePathSegments(validateNamingPattern(pattern), tokens);
     if (!segments.length) segments.push(pathPart(tokenValue(tokens, "title"), "Audiobook"));
 
     const extension = safeExtension(
@@ -148,6 +195,8 @@
     const inputValue = (name) => form.elements[name]?.value.trim() || "";
     const previewSettings = (format) => {
       const next = { format };
+      for (const name of Object.keys(TITLE_CLEANUP_FIELDS))
+        next[name] = form.elements[name]?.checked ?? inherited[name];
       for (const name of ["author", "genre"])
         next[name] = book
           ? inputValue(name)
@@ -194,6 +243,8 @@
     form.elements.format?.addEventListener("change", update);
     form.elements.mode?.addEventListener("change", update);
     form.elements.source?.addEventListener("change", update);
+    for (const name of Object.keys(TITLE_CLEANUP_FIELDS))
+      form.elements[name]?.addEventListener("change", update);
     for (const name of [
       "title",
       "author",
@@ -216,8 +267,10 @@
   global.namingField = namingField;
   global.bindNamingField = bindNamingField;
   global.validateNamingPattern = validateNamingPattern;
+  global.compileFolderTemplate = compileFolderTemplate;
   global.pathPart = pathPart;
   global.NAMING_TOKEN_LABELS = TOKEN_LABELS;
+  global.TITLE_CLEANUP_FIELDS = TITLE_CLEANUP_FIELDS;
 
   if (typeof module !== "undefined" && module.exports)
     module.exports = {
@@ -226,6 +279,7 @@
       namingField,
       bindNamingField,
       validateNamingPattern,
+      compileFolderTemplate,
       pathPart,
       normalisePattern,
     };

@@ -44,7 +44,10 @@ const field = (name, label, value) =>
 const check = (name, label, on) =>
   `<label class="check"><input type="checkbox" name="${name}" ${on ? "checked" : ""}>${label}</label>`;
 icons.home = "M2 11L12 3l10 8M5 9v12h5v-7h4v7h5V9";
+const titleCleanupKeys = Object.keys(TITLE_CLEANUP_FIELDS);
+const legacyTitleSettings = Object.fromEntries(titleCleanupKeys.map((key) => [key, false]));
 const DEFAULTS = {
+  ...Object.fromEntries(titleCleanupKeys.map((key) => [key, true])),
   format: "M4B",
   quality: "Adaptive · Balanced",
   mode: "Convert",
@@ -63,6 +66,8 @@ const DEFAULTS = {
   maxConcurrentConvert: "2",
   autoStartQueue: true,
   groupByConversion: true,
+  librarySort: "Title (A-Z)",
+  libraryPageSize: "Auto",
   ffmpegDir: "",
   destination: "",
   pattern: "{Author}/{Title}",
@@ -190,6 +195,35 @@ const AUDIO_EXTENSIONS = [
 ];
 const SOURCE_FOLDER = "Source folder";
 const NEEDS_CONVERSION = "Needs conversion";
+const LIBRARY_SORTS = ["Title (A-Z)", "Title (Z-A)", "Author (A-Z)", "Author (Z-A)", "Folder modified (newest)", "Folder modified (oldest)"];
+const LIBRARY_PAGE_SIZES = ["Auto", "10", "20", "25", "40", "50", "100", "200"];
+const libraryCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+function librarySort() {
+  return LIBRARY_SORTS.includes(prefs.librarySort) ? prefs.librarySort : DEFAULTS.librarySort;
+}
+
+function libraryPageSize() {
+  const value = String(prefs.libraryPageSize);
+  return LIBRARY_PAGE_SIZES.includes(value) && value !== "Auto" ? Number(value) : grid ? 20 : 40;
+}
+
+function sortedLibraryBooks(entries) {
+  const sort = librarySort();
+  const author = sort.startsWith("Author");
+  const date = sort.startsWith("Folder");
+  const direction = /Z-A|newest/.test(sort) ? -1 : 1;
+  // Resolve each key once, rather than rebuilding inherited settings during comparisons.
+  const rows = entries.map((book) => ({ book, key: date ? book.folderModifiedAt : author ? settings(book).author.trim() : book.title.trim() }));
+  rows.sort((a, b) => {
+    const aKnown = date ? Number.isFinite(a.key) : Boolean(a.key);
+    const bKnown = date ? Number.isFinite(b.key) : Boolean(b.key);
+    if (aKnown !== bKnown) return aKnown ? -1 : 1;
+    const primary = aKnown ? (date ? a.key - b.key : libraryCollator.compare(a.key, b.key)) : 0;
+    return primary * direction || libraryCollator.compare(a.book.title, b.book.title) || a.book.id - b.book.id;
+  });
+  return rows.map(({ book }) => book);
+}
 
 let prefs = { ...DEFAULTS };
 let view = "home",
@@ -212,7 +246,11 @@ let sourceQuery = "",
   loading = "";
 let unassignedDocuments = [];
 let existing = new Set(),
+  checkedOutputs = new Set(),
+  unavailableOutputs = new Set(),
   selected = new Set();
+const dirtyLibraryMetadata = new WeakSet();
+let indexingLibrary = null;
 const jobs = [];
 let mediaToolsWarning = "";
 
@@ -272,7 +310,7 @@ const settings = (b) => {
 const bookKey = (b) => b.key || `${activeId}:${b.id}`;
 
 function newBook(
-  { title, files, folder, chapter, source, companions, history, folderSource },
+  { title, files, folder, chapter, source, companions, history, folderSource, folderModifiedAt = null },
   id,
 ) {
   const detected =
@@ -294,6 +332,7 @@ function newBook(
     author: "",
     files,
     folder,
+    folderModifiedAt,
     chapter: detected === "Disc folders" ? "One per file" : detected,
     detected,
     group: "Unassigned",
@@ -322,13 +361,18 @@ function outputCandidates(book, files, defaultsOnly = false) {
   const effective = settings(book);
   const sources = new Set(book.files.map(pathKey));
   const defaults = { ...effective, destination, pattern, mode, format };
-  const paths = [];
-  for (const s of defaultsOnly ? [defaults] : [defaults, effective]) {
-    if (engineMode(s.mode) === "update-in-place") continue;
+  const namingSettings = defaultsOnly ? [defaults] : [defaults, effective];
+  // Recognize files saved before title cleanup was introduced.
+  const legacySettings = namingSettings.map((s) => ({ ...s, ...legacyTitleSettings }));
+  const paths = new Set();
+  for (const s of [...namingSettings, ...legacySettings]) {
+    const mode = engineMode(s.mode);
+    if (mode === "update-in-place") continue;
+    if (mode === "pass-through") files ??= chapterSelection(book).files;
     const path = resolveBookOutput(book, s, files);
-    if (path && !sources.has(pathKey(path))) paths.push(path);
+    if (path && !sources.has(pathKey(path))) paths.add(path);
   }
-  return paths;
+  return [...paths];
 }
 
 function existingOutput(book, defaultsOnly = false) {
@@ -382,18 +426,20 @@ const colors = [
   ["#efc16f", "#6ba8a1", "#15565c", "#172c39"],
 ];
 function cover(b) {
-  scheduleRead(b, view === "book");
-  if (customArt.has(b))
-    return '<img class="art" alt="" src="' + customArt.get(b) + '">';
-  if (thumbnails.has(b))
-    return '<img class="art" alt="" src="' + thumbnails.get(b) + '">';
-  return `<canvas width="420" height="525" data-cover="${b.id}" aria-hidden="true"></canvas>`;
+  const attr = `data-book-cover="${b.id}"`;
+  const original = thumbnails.get(b);
+  const image = customArt.get(b) || original;
+  if (image) return `<img class="art" ${attr} alt="" src="${escapeText(image)}">`;
+  if (coverSources.get(b) !== null || (b.coverPath && !customArt.has(b)))
+    return `<span class="art art-pending" ${attr} aria-hidden="true"></span>`;
+  return `<canvas class="art" width="420" height="525" ${attr} aria-hidden="true"></canvas>`;
 }
 const coverCache = new Map();
 function paint() {
-  for (const canvas of document.querySelectorAll("canvas")) {
-    const id = Number(canvas.dataset.cover),
-      b = id === -1 ? solo : books[id];
+  for (const canvas of document.querySelectorAll("canvas[data-book-cover]:not([data-painted])")) {
+    canvas.dataset.painted = "";
+    const id = Number(canvas.dataset.bookCover),
+      b = displayedCoverBook(canvas);
     const ctx = canvas.getContext("2d"),
       p = colors[Math.abs(id) % colors.length];
     let seed = Math.abs(id) + 2;
@@ -523,6 +569,7 @@ function render() {
     views[view]() +
     "</main>";
   paint();
+  loadDisplayedBooks();
 }
 
 function homeView() {
@@ -537,12 +584,15 @@ function libraryView() {
   const libraryFilter = isAllVisible() ? "All statuses" : filter;
   const viewButton = (value, label) =>
     `<button type="button" data-do="libraryFilter:${value}" aria-pressed="${libraryFilter === value}" class="${libraryFilter === value ? "primary" : ""}">${label}</button>`;
-  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></header>
+  return `<header><div><small class="location">${escapeText(originalFolder)}</small><h1>${escapeText(group === "All books" ? root : group)}</h1></div><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("audiobookshelfScan", "Find on Audiobookshelf", "search")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></header>
     <div class="library-filters" role="group" aria-label="Library view">${viewButton(NEEDS_CONVERSION, NEEDS_CONVERSION)}${viewButton("All statuses", "All visible")}${viewButton("Hidden", "Hidden")}</div>
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
     <select id="group" aria-label="Bookshelf">${options(["All books", ...groupNames()], group)}</select>
-    ${libraryFilter === "All statuses" ? `<select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "Unavailable", "Exists", "Excluded", "Queued", "Converting", "Cancelling", "Cancelled", "Failed", "Done"], filter)}</select>` : ""}
+    ${libraryFilter === "All statuses" ? `<select id="filter" aria-label="Status">${options(["All statuses", "Ready", "LAABS", "On Audiobookshelf", "Unavailable", "Exists", "Output missing", "Output not verified", "Excluded", "Queued", "Converting", "Cancelling", "Cancelled", "Failed", "Done"], filter)}</select>` : ""}
     ${libraryFilter === "All statuses" ? `<label class="check"><input type="checkbox" id="groupByConversion" ${prefs.groupByConversion ? "checked" : ""}>Group by conversion status</label>` : ""}
+    <label class="library-view-option">Conversion criteria<select id="conversionCriteria" title="Determines which books need conversion and are eligible for bulk conversion">${options(CONVERSION_CRITERIA, normalizeConversionCriteria(library.conversionCriteria))}</select></label>
+    <label class="library-view-option">Sort by<select id="librarySort">${options(LIBRARY_SORTS, librarySort())}</select></label>
+    <label class="library-view-option">Books per page<select id="libraryPageSize">${options(LIBRARY_PAGE_SIZES, String(prefs.libraryPageSize))}</select></label>
     ${button("toggle", grid ? "List" : "Grid", grid ? "list" : "grid")}${button("defaults", "Defaults", "settings")}</div><div id="results">${results()}</div>`;
 }
 
@@ -556,7 +606,22 @@ function filteredBooks() {
 }
 
 function needsConversion(book) {
-  return !book.history && !existingOutput(book, true);
+  return libraryConversionBucket(book) === "pending";
+}
+
+function bookOutputState(book) {
+  return outputCheckState(outputCandidates(book).map(pathKey), existing, checkedOutputs, unavailableOutputs);
+}
+
+function libraryConversionBucket(book) {
+  return conversionBucketFor({
+    enabled: book.on && !groupOf(book)?.disabled,
+    history: book.history,
+    criteria: library.conversionCriteria,
+    inPlace: engineMode(settings(book).mode) === "update-in-place",
+    onAudiobookshelf: audiobookshelfFolders(book).length > 0,
+    outputState: bookOutputState(book),
+  });
 }
 
 function matchesStatus(book) {
@@ -565,40 +630,59 @@ function matchesStatus(book) {
   if (filter === NEEDS_CONVERSION) return needsConversion(book);
   if (filter === "All statuses") return true;
   if (filter === "Exists") return Boolean(existingOutput(book));
+  if (filter === "Output missing") return bookOutputState(book) === "missing";
+  if (filter === "Output not verified") return libraryConversionBucket(book) === "unknown";
   if (filter === "LAABS") return Boolean(book.history);
+  if (filter === "On Audiobookshelf") return Boolean(audiobookshelfFolders(book).length);
   const state = status(book);
   if (filter === "Ready")
-    return ["Ready", "Cancelled", "Failed"].includes(state) &&
-      !groupOf(book)?.disabled && !existingOutput(book);
+    return needsConversion(book) && !readErrors.has(book) &&
+      !jobs.some((job) => job.key === bookKey(book) && isPending(job));
   return state === filter;
 }
 
 function results() {
-  let matched = filteredBooks();
+  let matched = sortedLibraryBooks(filteredBooks());
+  const unverified = filter === NEEDS_CONVERSION
+    ? scope().filter((book) => !book.hidden && libraryConversionBucket(book) === "unknown" &&
+        (book.title + " " + settings(book).author).toLowerCase().includes(query.trim().toLowerCase())).length
+    : 0;
   const grouped = prefs.groupByConversion && isAllVisible();
   let needsCount = 0;
+  let convertedCount = 0;
+  let unknownCount = 0;
   if (grouped) {
     const needs = [];
     const converted = [];
-    for (const book of matched)
-      (needsConversion(book) ? needs : converted).push(book);
+    const unknown = [];
+    const excluded = [];
+    const buckets = { pending: needs, converted, unknown, excluded };
+    for (const book of matched) buckets[libraryConversionBucket(book)].push(book);
     needsCount = needs.length;
-    matched = needs.concat(converted);
+    convertedCount = converted.length;
+    unknownCount = unknown.length;
+    matched = needs.concat(converted, unknown, excluded);
   }
-  const size = grid ? 20 : 40;
+  const size = libraryPageSize();
   page = Math.max(0, Math.min(page, Math.ceil(matched.length / size) - 1));
   const start = page * size;
   const visible = matched.slice(start, start + size);
   const split = Math.max(0, needsCount - start);
+  const convertedEnd = Math.max(0, needsCount + convertedCount - start);
+  const unknownEnd = Math.max(0, needsCount + convertedCount + unknownCount - start);
   const collection = grouped
     ? conversionBucket("pending", NEEDS_CONVERSION, visible.slice(0, split)) +
-      conversionBucket("converted", "Converted", visible.slice(split))
+      conversionBucket("converted", "Converted", visible.slice(split, convertedEnd)) +
+      conversionBucket("unknown", "Output not verified", visible.slice(convertedEnd, unknownEnd)) +
+      conversionBucket("excluded", "Excluded", visible.slice(unknownEnd))
     : bookCollection(visible);
   const selectionActions = filter === "Hidden"
     ? button("unhide", "Restore to library")
     : button("move", "Move") + button("off", "Exclude") + button("on", "Include") +
       button("hide", "Hide") + button("checked", "Review selected");
   return `<div class="summary"><b>${count(matched.length, "book")}</b>${visible.length ? button("pickpage", "Select page") : ""}${button("groups", "Bookshelves")}${button("save", "Save library", "save")}${button("sources", "Source files", "folder")}</div>
+    ${indexingLibrary === books ? '<p class="library-index-status" role="status">Indexing book details. Titles and authors may update as metadata loads.</p>' : ""}
+    ${unverified ? `<div class="library-index-status" role="status">${count(unverified, "book")} with output not verified. ${button("libraryFilter:Output not verified", "Show books")}</div>` : ""}
     ${selected.size ? `<div class="selected">${selected.size} selected ${selectionActions}${button("clear", "Clear")}</div>` : ""}
     ${
       visible.length
@@ -653,6 +737,16 @@ function bookCollection(entries) {
         const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
         const chapters = `<button class="chap" data-do="chapters:${b.id}" title="${escapeText(displayChapter(chapterSource(b)))}">${escapeText(grid ? displayChapter(chapterSource(b)) : chapterSource(b))}</button>`;
         const found = existingOutput(b);
+        const outputState = bookOutputState(b);
+        const outputStatusBadge = !found && !audiobookshelfFolders(b).length && engineMode(settings(b).mode) !== "update-in-place"
+          ? outputState === "missing" && b.history
+            ? '<span class="badge" data-state="Output missing" title="Previously converted, but no file was found at the current output destination.">Output missing</span>'
+            : outputState === "unavailable"
+              ? '<span class="badge" data-state="Output unavailable" title="The output destination could not be checked.">Output unavailable</span>'
+              : outputState === "unchecked"
+                ? '<span class="badge" data-state="Output unchecked">Output unchecked</span>'
+                : ""
+          : "";
         const outputBadge = found
           ? `<button type="button" class="badge" data-state="Exists" data-do="existingOutput:${b.id}" title="Bulk conversion skips this book. Show the output location.">Output exists</button>`
           : "";
@@ -660,11 +754,14 @@ function bookCollection(entries) {
           b.history
             ? button("history:" + b.id, "LAABS ✓", "", "badge prior")
             : "";
-        const stateBadge = state === "LAABS" || (found && state === "Ready")
+        const serverBadge = audiobookshelfFolders(b).length
+          ? `<button type="button" class="badge" data-state="Audiobookshelf" data-do="audiobookshelfFolders:${b.id}" title="Open Audiobookshelf folder. Bulk conversion skips this book.">On Audiobookshelf</button>`
+          : "";
+        const stateBadge = state === "LAABS" || ((found || serverBadge) && state === "Ready")
           ? ""
           : `<span class="badge" data-state="${state}">${state}</span>`;
         const hiddenBadge = b.hidden ? `<span class="badge" data-state="Hidden">Hidden</span>` : "";
-        const badges = `<div class="book-statuses">${hiddenBadge}${historyBadge}${outputBadge}${stateBadge}</div>`;
+        const badges = `<div class="book-statuses">${hiddenBadge}${historyBadge}${outputBadge}${outputStatusBadge}${serverBadge}${stateBadge}</div>`;
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
         return grid
           ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badges}${picker}${edit}</div></article>`
@@ -770,6 +867,7 @@ function refresh() {
   if (list) {
     list.innerHTML = results();
     paint();
+    loadDisplayedBooks();
   }
 }
 
@@ -896,6 +994,7 @@ const conversionFields = [
 
 function settingsForm(type, b, bookshelf) {
   const app = type === "app";
+  const showTitleCleanup = app || (!b && !bookshelf);
   const target = app ? prefs : b ? b.over : bookshelf || library;
   const inherited = b
     ? settings({ ...b, over: {} })
@@ -956,7 +1055,7 @@ function settingsForm(type, b, bookshelf) {
     : credits;
   const membership = b && b.id !== -1
     ? select("group", "Bookshelf", groupNames(), b.group) +
-      check("on", "Include in conversion", b.on) +
+      check("on", "Allow conversion", b.on) +
       check("hidden", "Hide from library", b.hidden)
     : "";
   const conversion =
@@ -1025,6 +1124,14 @@ function settingsForm(type, b, bookshelf) {
         )
       : "") +
     `</details>`;
+  const titleCleanup = showTitleCleanup
+    ? `<fieldset class="title-cleanup"><legend>Title cleanup</legend>
+        <p>Applies to converted titles and the {title} token in output paths.</p>
+        ${titleCleanupKeys.map((key) =>
+          check(key, TITLE_CLEANUP_FIELDS[key], (target[key] ?? inherited[key]) !== false),
+        ).join("")}
+      </fieldset>`
+    : "";
   const output =
     settingField("destination", folderPicker(folderConfig)) +
     settingField("source", check(
@@ -1033,6 +1140,7 @@ function settingsForm(type, b, bookshelf) {
       target.destination === SOURCE_FOLDER,
     )) +
     settingField("pattern", namingField(target.pattern || bookTextDefaults.pattern, app)) +
+    titleCleanup +
     (app
       ? check(
           "resume",
@@ -1097,6 +1205,13 @@ function settingsForm(type, b, bookshelf) {
     }
     if (!b && values.pattern) validateNamingPattern(values.pattern);
     if (data.source) values.destination = SOURCE_FOLDER;
+    if (showTitleCleanup) {
+      for (const key of titleCleanupKeys) {
+        const enabled = Boolean(data[key]);
+        if (app || enabled !== (inherited[key] !== false)) values[key] = enabled;
+        else delete target[key];
+      }
+    }
     if (app) {
       const next = {
         ...prefs,
@@ -1226,6 +1341,8 @@ function settingsForm(type, b, bookshelf) {
         form.elements.clearKeywordTags.checked = Boolean(
           inherited.clearKeywordTags,
         );
+      for (const key of titleCleanupKeys)
+        if (form.elements[key]) form.elements[key].checked = inherited[key] !== false;
       form.elements.destination.dispatchEvent(new Event("change"));
       source.checked = false;
       updateDestination();
@@ -1270,6 +1387,10 @@ async function action(key, arg, element) {
     case "library":
     case "book":
     case "queue":
+      if (key === "library" && view === "home" && activeId) {
+        await openSaved(activeId);
+        return;
+      }
       reviewing = null;
       view = key;
       editing = null;
@@ -1321,12 +1442,20 @@ async function action(key, arg, element) {
     case "rescan":
       await rescanLibrary();
       return;
+    case "audiobookshelfScan":
+      openAudiobookshelfScan();
+      return;
+    case "audiobookshelfFolders":
+      await openAudiobookshelfFolders(b);
+      return;
     case "save":
       await saveLibrary();
       notify("Library saved.");
       return;
     case "retry":
       readErrors.delete(b);
+      invalidateArtwork(b);
+      scheduleCoverRead(b);
       await scheduleRead(b, true);
       return;
     case "history":
@@ -1349,6 +1478,7 @@ async function action(key, arg, element) {
       return;
     }
     case "cover":
+      await scheduleCoverRead(b);
       openCoverPicker(b);
       return;
     case "chapters":
@@ -1356,7 +1486,7 @@ async function action(key, arg, element) {
       editChapters(b);
       return;
     case "options":
-      await scheduleRead(b, true);
+      await Promise.all([scheduleRead(b, true), scheduleCoverRead(b)]);
       settingsForm("book", b);
       return;
     case "settings":
@@ -1419,14 +1549,18 @@ async function action(key, arg, element) {
     case "new":
       createGroup();
       return;
-    case "group":
+    case "group": {
+      const fromLibrary = view === "library";
       view = "library";
       group = arg;
       page = 0;
       render();
-      await refreshExisting();
-      refresh();
+      if (!fromLibrary) {
+        await refreshExisting();
+        refresh();
+      }
       return;
+    }
     case "libraryFilter":
       filter = arg;
       page = 0;
@@ -1571,7 +1705,34 @@ document.addEventListener("change", ({ target }) => {
     page = 0;
     render();
     $("#group")?.focus();
-    refreshExisting().then(refresh).catch((error) => notify(errorMessage(error)));
+  }
+  if (target.id === "conversionCriteria") {
+    const previous = library.conversionCriteria;
+    const currentLibrary = library;
+    library.conversionCriteria = normalizeConversionCriteria(target.value);
+    target.disabled = true;
+    page = 0;
+    selected.clear();
+    refresh();
+    saveLibrary().catch((error) => {
+      currentLibrary.conversionCriteria = previous;
+      if (library === currentLibrary) render();
+      notify(errorMessage(error));
+    }).finally(() => { target.disabled = false; });
+    return;
+  }
+  if (target.id === "librarySort" || target.id === "libraryPageSize") {
+    const key = target.id;
+    const choices = key === "librarySort" ? LIBRARY_SORTS : LIBRARY_PAGE_SIZES;
+    if (!choices.includes(target.value)) return;
+    const value = target.value;
+    updatePreferences((currentPrefs) => ({ ...currentPrefs, [key]: value }))
+      .then(() => { page = 0; refresh(); })
+      .catch((error) => {
+        target.value = prefs[key];
+        notify(errorMessage(error));
+      });
+    return;
   }
   if (target.id === "filter") {
     filter = target.value;
@@ -1580,7 +1741,8 @@ document.addEventListener("change", ({ target }) => {
   }
   if (target.id === "groupByConversion") {
     target.disabled = true;
-    updatePreferences({ ...prefs, groupByConversion: target.checked })
+    const checked = target.checked;
+    updatePreferences((currentPrefs) => ({ ...currentPrefs, groupByConversion: checked }))
       .then(() => {
         page = 0;
         refresh();

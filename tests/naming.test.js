@@ -79,7 +79,7 @@ test("uses metadata and cleans Windows file names", () => {
     ),
     {
       author: "Ursula/Le Guin",
-      title: "The: Book",
+      title: "The",
       series: "",
       seriespart: "",
       narrator: "",
@@ -97,6 +97,24 @@ test("uses metadata and cleans Windows file names", () => {
     }),
     "C:\\Books\\Ursula_Le Guin\\The_ Book.m4b",
   );
+});
+
+test("title cleanup defaults on and each rule can be disabled", () => {
+  const book = { title: "An A/B Story - [uNaBrIdGeD]: A Subtitle" };
+  assert.equal(namingTokens(book).title, "An AB Story");
+  assert.equal(namingTokens(book, { removeInvalidTitleCharacters: false }).title, "An A/B Story");
+  assert.equal(namingTokens(book, { removeAbridgedLabels: false }).title, "An AB Story - [uNaBrIdGeD]");
+  assert.equal(namingTokens(book, { removeTitleSubtitle: false }).title, "An AB Story A Subtitle");
+  assert.equal(namingTokens({ title: "An Abridged History" }).title, "An Abridged History");
+  assert.equal(namingTokens({ title: "A Story (Abridged)" }).title, "A Story");
+  assert.equal(namingTokens({ title: "(Unabridged)" }).title, "Audiobook");
+  const longTitle = "A".repeat(49) + "📚 and the rest";
+  assert.equal(namingTokens({ title: longTitle }).title, "A".repeat(49) + "📚");
+  assert.equal(namingTokens({ title: longTitle }, { limitTitleLength: false }).title, longTitle);
+  assert.equal(book.title, "An A/B Story - [uNaBrIdGeD]: A Subtitle");
+  const tokens = namingTokens(book, { removeInvalidTitleCharacters: false });
+  assert.equal(resolveNamingPattern("D:/Books", "{title}/{title}", tokens),
+    "D:/Books/An A_B Story/An A_B Story.m4b");
 });
 
 test("rejects absolute, traversal, and malformed templates", () => {

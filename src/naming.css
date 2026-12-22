@@ -34,3 +34,27 @@
   color: var(--accent);
   font-weight: 650;
 }
+
+.title-cleanup {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.title-cleanup legend {
+  padding: 0 5px;
+  font-weight: 650;
+}
+
+.title-cleanup p {
+  margin: 0 0 8px;
+  color: var(--sub);
+  font-size: 13px;
+}
+
+.title-cleanup .check {
+  margin: 5px 0 0;
+}

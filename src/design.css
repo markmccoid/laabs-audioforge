@@ -271,6 +271,18 @@ p {
   font-size: 13px;
   min-height: 40px;
 }
+.library-view-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.library-index-status {
+  font-size: 12px;
+  color: var(--sub);
+}
 .library-filters {
   display: flex;
   flex-wrap: wrap;
@@ -408,11 +420,14 @@ canvas {
   background: currentColor;
 }
 [data-state="Needs review"],
+[data-state="Output missing"],
+[data-state="Output unavailable"],
 [data-state="Exists"] {
   background: var(--warn-bg);
   color: var(--warn-fg);
 }
 [data-state="Excluded"],
+[data-state="Output unchecked"],
 [data-state="Hidden"],
 [data-state="Done"] {
   background: var(--neutral-bg);
