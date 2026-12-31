@@ -558,6 +558,8 @@ async function review(
         publisher: book.publisher ?? book.tags?.publisher ?? "",
         asin: book.asin ?? book.tags?.asin ?? "",
         isbn: book.isbn ?? book.tags?.isbn ?? "",
+        bookTags: parseBookTags(book.bookTags),
+        writeAbsMetadata: Boolean(s.writeAbsMetadata),
         clearKeywordTags: Boolean(s.clearKeywordTags),
         coverPath: book.coverPath || null,
         companions:
@@ -825,6 +827,37 @@ async function refreshCompletedBookHistory(job) {
   }
 }
 
+let absScanPending = false;
+let absScanInFlight = false;
+
+async function triggerAudiobookshelfScan() {
+  if (
+    absScanInFlight ||
+    !prefs.absAutoScan ||
+    !prefs.absServerUrl ||
+    !prefs.absApiToken ||
+    !prefs.absLibraryId
+  )
+    return;
+  absScanInFlight = true;
+  try {
+    await invoke("scan_audiobookshelf_library", {
+      serverUrl: prefs.absServerUrl,
+      apiToken: prefs.absApiToken,
+      libraryId: prefs.absLibraryId,
+    });
+    notify(
+      prefs.absLibraryName
+        ? `Audiobookshelf scan started (${prefs.absLibraryName}).`
+        : "Audiobookshelf library scan started.",
+    );
+  } catch (error) {
+    notify("Audiobookshelf scan failed: " + errorMessage(error));
+  } finally {
+    absScanInFlight = false;
+  }
+}
+
 function onJobUpdate(update) {
   const job = jobs.find((entry) => entry.id === update.jobId);
   if (!job) return;
@@ -847,9 +880,14 @@ function onJobUpdate(update) {
       checkedOutputs.add(key);
       unavailableOutputs.delete(key);
     }
+    absScanPending = true;
     void refreshCompletedBookHistory(job);
   }
   if (statusChanged) {
+    if (absScanPending && !jobs.some(isPending)) {
+      absScanPending = false;
+      void triggerAudiobookshelfScan();
+    }
     renderQueue();
     const book = view === "book" ? current() : null;
     if (job.status === "Done" && book && job.key === bookKey(book))

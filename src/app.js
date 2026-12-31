@@ -56,6 +56,12 @@ const DEFAULTS = {
   workerLimit: "Auto",
   fastMode: false,
   clearKeywordTags: false,
+  writeAbsMetadata: false,
+  absAutoScan: false,
+  absServerUrl: "",
+  absApiToken: "",
+  absLibraryId: "",
+  absLibraryName: "",
   lossyProtection: "Cap to source",
   missingChannels: "Stereo",
   hqHandling: "Full profile",
@@ -956,6 +962,7 @@ function applyInspectorEdit(b, name, rawValue) {
       "asin",
       "isbn",
       "description",
+      "bookTags",
     ].includes(name)
   ) {
     const prev = b[name];
@@ -1058,6 +1065,7 @@ function editor() {
             <label>Genre<input name="genre" value="${escapeText(s.genre)}"></label>
             <label>Year<input name="year" value="${val("year")}"></label>
           </div>
+          <label>Tags<input name="bookTags" placeholder="Comma-separated tags" value="${val("bookTags")}"></label>
           <label>Publisher<input name="publisher" value="${val("publisher")}"></label>
           <div class="inspector-pair-eq">
             <label>ASIN<input name="asin" value="${val("asin")}"></label>
@@ -1235,6 +1243,22 @@ function notify(message) {
   }, 6000);
 }
 
+function parseBookTags(raw) {
+  if (Array.isArray(raw)) raw = raw.join(",");
+  const seen = new Set();
+  const result = [];
+  for (const part of String(raw || "").split(/[,;]+/)) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
 const conversionFields = [
   "format",
   "quality",
@@ -1316,6 +1340,7 @@ function settingsForm(type, b, bookshelf) {
       field("seriesTitle", "Series title", b.seriesTitle ?? b.tags?.seriesTitle ?? "") +
       field("seriesPart", "Series part / book #", b.seriesPart ?? b.tags?.seriesPart ?? "") +
       field("publisher", "Publisher", b.publisher ?? b.tags?.publisher ?? "") +
+      field("bookTags", "Tags (comma-separated)", b.bookTags ?? "") +
       field("asin", "ASIN", b.asin ?? b.tags?.asin ?? "") +
       field("isbn", "ISBN", b.isbn ?? b.tags?.isbn ?? "") +
       `<label>Description<textarea name="description" rows="3">\n${escapeText(b.description ?? b.tags?.description ?? "")}</textarea></label>`
@@ -1346,6 +1371,13 @@ function settingsForm(type, b, bookshelf) {
       "Clear keyword tags on write",
       target.clearKeywordTags ?? inherited.clearKeywordTags,
     )) +
+    (!app
+      ? settingField("writeAbsMetadata", check(
+          "writeAbsMetadata",
+          "Write Audiobookshelf metadata.json",
+          target.writeAbsMetadata ?? inherited.writeAbsMetadata,
+        ))
+      : "") +
     choice("lossyProtection", "Lossy source protection", [
       "Cap to source",
       "Allow target",
@@ -1409,7 +1441,23 @@ function settingsForm(type, b, bookshelf) {
     settingField("pattern", namingField(target.pattern || bookTextDefaults.pattern, app)) +
     titleCleanup +
     (app
-      ? check(
+      ? `<fieldset class="abs-server"><legend>Audiobookshelf</legend>
+          ${check("writeAbsMetadata", "Write Audiobookshelf metadata.json with converted books", prefs.writeAbsMetadata)}
+          ${check("absAutoScan", "Scan Audiobookshelf library after conversion finishes", prefs.absAutoScan)}
+          <label>Server URL<input name="absServerUrl" spellcheck="false" placeholder="http://192.168.1.100:13378" value="${escapeText(prefs.absServerUrl || "")}"></label>
+          <label>API token<input type="password" name="absApiToken" autocomplete="off" spellcheck="false" value="${escapeText(prefs.absApiToken || "")}"></label>
+          <div class="abs-library-row">
+            <label>Target library<select name="absLibraryId">${
+              prefs.absLibraryId
+                ? `<option value="${escapeText(prefs.absLibraryId)}" selected>${escapeText(prefs.absLibraryName || prefs.absLibraryId)}</option>`
+                : `<option value="">Load libraries to select…</option>`
+            }</select></label>
+            <button type="button" data-abs="loadLibraries">Load libraries</button>
+          </div>
+          <input type="hidden" name="absLibraryName" value="${escapeText(prefs.absLibraryName || "")}">
+          <p class="abs-status" data-abs-status role="status" hidden></p>
+        </fieldset>` +
+        check(
           "resume",
           "Reopen the last saved library at startup",
           prefs.resume,
@@ -1480,6 +1528,21 @@ function settingsForm(type, b, bookshelf) {
       }
     }
     if (app) {
+      const absAutoScan = Boolean(data.absAutoScan);
+      const absServerUrl = (data.absServerUrl ?? "").trim();
+      const absApiToken = (data.absApiToken ?? "").trim();
+      const absLibraryId = (data.absLibraryId ?? "").trim();
+      const absSelect = form.elements.absLibraryId;
+      const selectedOption = absSelect?.selectedOptions?.[0];
+      const absLibraryName = absLibraryId
+        ? (selectedOption?.textContent || data.absLibraryName || absLibraryId).trim()
+        : "";
+      if (absAutoScan && (!absServerUrl || !absApiToken || !absLibraryId)) {
+        showFormError(
+          "Enter your Audiobookshelf server URL, API token, and target library to enable auto-scan.",
+        );
+        return false;
+      }
       const next = {
         ...prefs,
         ...Object.fromEntries(
@@ -1488,6 +1551,12 @@ function settingsForm(type, b, bookshelf) {
         ...values,
         fastMode: Boolean(form.elements.fastMode?.checked),
         clearKeywordTags: Boolean(data.clearKeywordTags),
+        writeAbsMetadata: Boolean(data.writeAbsMetadata),
+        absAutoScan,
+        absServerUrl,
+        absApiToken,
+        absLibraryId,
+        absLibraryName,
         maxConcurrentConvert: data.maxConcurrentConvert || "2",
         autoStartQueue: Boolean(data.autoStartQueue),
         ffmpegDir: (data.ffmpegDir ?? "").trim(),
@@ -1513,6 +1582,11 @@ function settingsForm(type, b, bookshelf) {
       )
         target.clearKeywordTags = Boolean(data.clearKeywordTags);
       else delete target.clearKeywordTags;
+      if (
+        Boolean(data.writeAbsMetadata) !== Boolean(inherited.writeAbsMetadata)
+      )
+        target.writeAbsMetadata = Boolean(data.writeAbsMetadata);
+      else delete target.writeAbsMetadata;
       if (bookshelf) bookshelf.disabled = Boolean(data.disabled);
       if (b) {
         applyBookArt(form, b, data);
@@ -1525,6 +1599,7 @@ function settingsForm(type, b, bookshelf) {
           "seriesPart",
           "description",
           "publisher",
+          "bookTags",
           "asin",
           "isbn",
         ]) {
@@ -1548,6 +1623,59 @@ function settingsForm(type, b, bookshelf) {
   bindFolderPicker(form, folderConfig);
   const updateNaming = bindNamingField(form, app, b, inherited);
   if (b) bindBookArt(form, b);
+  if (app) {
+    const loadAbsBtn = form.querySelector('[data-abs="loadLibraries"]');
+    const absSelect = form.elements.absLibraryId;
+    const absNameInput = form.elements.absLibraryName;
+    const absStatus = form.querySelector("[data-abs-status]");
+    const setAbsStatus = (text, isError = false) => {
+      if (!absStatus) return;
+      absStatus.textContent = text;
+      absStatus.hidden = !text;
+      absStatus.classList.toggle("form-error", isError);
+    };
+    absSelect?.addEventListener("change", () => {
+      const opt = absSelect.selectedOptions?.[0];
+      if (absNameInput)
+        absNameInput.value = absSelect.value ? (opt?.textContent || "") : "";
+    });
+    loadAbsBtn?.addEventListener("click", async () => {
+      const serverUrl = (form.elements.absServerUrl?.value || "").trim();
+      const apiToken = (form.elements.absApiToken?.value || "").trim();
+      loadAbsBtn.disabled = true;
+      setAbsStatus("Connecting to Audiobookshelf…");
+      try {
+        const libs = await invoke("list_audiobookshelf_libraries", {
+          serverUrl,
+          apiToken,
+        });
+        if (!panel.contains(form)) return;
+        const previous = absSelect.value;
+        absSelect.innerHTML = libs.length
+          ? libs
+              .map(
+                (lib) =>
+                  `<option value="${escapeText(lib.id)}">${escapeText(lib.name)}</option>`,
+              )
+              .join("")
+          : '<option value="">No libraries found</option>';
+        if (libs.some((lib) => lib.id === previous)) absSelect.value = previous;
+        else if (libs.length) absSelect.value = libs[0].id;
+        const opt = absSelect.selectedOptions?.[0];
+        if (absNameInput)
+          absNameInput.value = absSelect.value ? (opt?.textContent || "") : "";
+        setAbsStatus(
+          libs.length
+            ? `Connected · ${count(libs.length, "library")} found.`
+            : "Connected, but no libraries were returned.",
+        );
+      } catch (error) {
+        setAbsStatus(errorMessage(error), true);
+      } finally {
+        loadAbsBtn.disabled = false;
+      }
+    });
+  }
   const source = panel.querySelector("[name=source]");
   const updateDestination = () => {
     for (const element of form.querySelectorAll(
@@ -1612,6 +1740,10 @@ function settingsForm(type, b, bookshelf) {
       if (form.elements.clearKeywordTags)
         form.elements.clearKeywordTags.checked = Boolean(
           inherited.clearKeywordTags,
+        );
+      if (form.elements.writeAbsMetadata)
+        form.elements.writeAbsMetadata.checked = Boolean(
+          inherited.writeAbsMetadata,
         );
       for (const key of titleCleanupKeys)
         if (form.elements[key]) form.elements[key].checked = inherited[key] !== false;

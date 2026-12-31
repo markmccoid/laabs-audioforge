@@ -58,3 +58,40 @@
 .title-cleanup .check {
   margin: 5px 0 0;
 }
+
+.abs-server {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 14px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: grid;
+  gap: 8px;
+}
+
+.abs-server legend {
+  padding: 0 5px;
+  font-weight: 650;
+}
+
+.abs-server .check {
+  margin: 2px 0 0;
+}
+
+.abs-library-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.abs-library-row label {
+  flex: 1;
+  min-width: 0;
+}
+
+.abs-status {
+  margin: 0;
+  font-size: 13px;
+  color: var(--sub);
+}

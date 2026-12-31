@@ -20,6 +20,7 @@
     { key: "narrator", label: "Narrator" },
     { key: "series", label: "Series" },
     { key: "genre", label: "Genre" },
+    { key: "tags", label: "Tags" },
     { key: "year", label: "Year" },
     { key: "publisher", label: "Publisher" },
     { key: "identifiers", label: "ASIN / ISBN" },
@@ -85,6 +86,8 @@
       }
       case "genre":
         return String(resolvedGenre || book?.over?.genre || tags.genre || "").trim();
+      case "tags":
+        return String(book?.bookTags ?? "").trim();
       case "year":
         return String(book?.year ?? tags.year ?? "").trim();
       case "publisher":
@@ -121,6 +124,8 @@
           .join(" ");
       case "genre":
         return (candidate.genres || []).join("; ");
+      case "tags":
+        return (candidate.tags || []).join(", ");
       case "year":
         return candidate.year || "";
       case "publisher":
@@ -177,6 +182,12 @@
         return {
           hasOver: Boolean(book.over && Object.hasOwn(book.over, key)),
           value: book.over?.[key],
+          display,
+        };
+      case "tags":
+        return {
+          hasProp: Object.hasOwn(book, "bookTags"),
+          value: book.bookTags,
           display,
         };
       case "series":
@@ -260,6 +271,10 @@
           delete book.over[key];
         }
         break;
+      case "tags":
+        if (prev.hasProp) book.bookTags = prev.value;
+        else delete book.bookTags;
+        break;
       case "series":
         if (prev.hasTitle) book.seriesTitle = prev.title;
         else delete book.seriesTitle;
@@ -330,6 +345,11 @@
       if (next) {
         book.over = { ...(book.over || {}), genre: next };
       }
+    }
+    if (keys.has("tags")) {
+      const next = proposedFieldValue(candidate, "tags").trim();
+      if (next) book.bookTags = next;
+      else delete book.bookTags;
     }
     if (keys.has("narrator")) {
       setOrClear("narrator", proposedFieldValue(candidate, "narrator"));
