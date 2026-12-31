@@ -162,8 +162,149 @@
     return { changes, same };
   }
 
-  function applyLookupSelection(book, candidate, selectedKeys) {
+  function snapshotFieldBeforeApply(book, key, resolvedAuthor = "", resolvedGenre = "") {
+    const tags = book?.tags || {};
+    const display = currentFieldValue(book, key, resolvedAuthor, resolvedGenre);
+    switch (key) {
+      case "title":
+        return {
+          title: book.title,
+          editedTitle: Boolean(book.editedTitle),
+          display,
+        };
+      case "author":
+      case "genre":
+        return {
+          hasOver: Boolean(book.over && Object.hasOwn(book.over, key)),
+          value: book.over?.[key],
+          display,
+        };
+      case "series":
+        return {
+          hasTitle: Object.hasOwn(book, "seriesTitle"),
+          title: book.seriesTitle,
+          hasPart: Object.hasOwn(book, "seriesPart"),
+          part: book.seriesPart,
+          display,
+        };
+      case "identifiers":
+        return {
+          hasAsin: Object.hasOwn(book, "asin"),
+          asin: book.asin,
+          hasIsbn: Object.hasOwn(book, "isbn"),
+          isbn: book.isbn,
+          display,
+        };
+      case "cover":
+        return {
+          coverPath: book.coverPath || "",
+          display: book.coverPath ? "Custom cover" : "Original cover",
+        };
+      default:
+        return {
+          hasProp: Object.hasOwn(book, key),
+          value: book[key],
+          display: display || String(tags[key] || ""),
+        };
+    }
+  }
+
+  function recordLookupBackup(book, candidate, selectedKeys, resolvedAuthor = "", resolvedGenre = "") {
+    const existing = book.onlineBackup?.fields || {};
+    const nextFields = { ...existing };
+    for (const key of selectedKeys) {
+      const fieldMeta =
+        key === "cover"
+          ? { label: "Cover" }
+          : FIELDS.find((f) => f.key === key) || { label: key };
+      const applied =
+        key === "cover"
+          ? "Audible cover"
+          : proposedFieldValue(candidate, key).trim();
+      if (!applied) continue;
+      // Preserve the original pre-lookup snapshot if this field was already backed up.
+      const prev =
+        existing[key]?.prev ??
+        snapshotFieldBeforeApply(book, key, resolvedAuthor, resolvedGenre);
+      nextFields[key] = {
+        label: fieldMeta.label,
+        prev,
+        applied,
+      };
+    }
+    if (Object.keys(nextFields).length) {
+      book.onlineBackup = {
+        asin: candidate.asin || "",
+        title: candidate.title || "",
+        appliedAt: Date.now(),
+        fields: nextFields,
+      };
+    }
+  }
+
+  function revertLookupField(book, key) {
+    const entry = book?.onlineBackup?.fields?.[key];
+    if (!entry) return false;
+    const prev = entry.prev || {};
+    switch (key) {
+      case "title":
+        book.title = prev.title ?? book.title;
+        if (prev.editedTitle) book.editedTitle = true;
+        else delete book.editedTitle;
+        break;
+      case "author":
+      case "genre":
+        if (prev.hasOver) {
+          book.over = { ...(book.over || {}), [key]: prev.value };
+        } else if (book.over) {
+          delete book.over[key];
+        }
+        break;
+      case "series":
+        if (prev.hasTitle) book.seriesTitle = prev.title;
+        else delete book.seriesTitle;
+        if (prev.hasPart) book.seriesPart = prev.part;
+        else delete book.seriesPart;
+        break;
+      case "identifiers":
+        if (prev.hasAsin) book.asin = prev.asin;
+        else delete book.asin;
+        if (prev.hasIsbn) book.isbn = prev.isbn;
+        else delete book.isbn;
+        break;
+      case "cover":
+        book.coverPath = prev.coverPath || "";
+        if (typeof customArt !== "undefined") customArt.delete(book);
+        if (typeof customArtDims !== "undefined") customArtDims.delete(book);
+        break;
+      default:
+        if (prev.hasProp) book[key] = prev.value;
+        else delete book[key];
+        break;
+    }
+    delete book.onlineBackup.fields[key];
+    if (!Object.keys(book.onlineBackup.fields).length) {
+      delete book.onlineBackup;
+    }
+    return true;
+  }
+
+  function revertAllLookupChanges(book) {
+    const keys = Object.keys(book?.onlineBackup?.fields || {});
+    if (!keys.length) return 0;
+    for (const key of keys) revertLookupField(book, key);
+    return keys.length;
+  }
+
+  function applyLookupSelection(
+    book,
+    candidate,
+    selectedKeys,
+    resolvedAuthor = "",
+    resolvedGenre = "",
+  ) {
     const keys = new Set(selectedKeys);
+    recordLookupBackup(book, candidate, keys, resolvedAuthor, resolvedGenre);
     const tags = book.tags || {};
     const setOrClear = (prop, value) => {
       const clean = String(value || "").trim();
@@ -256,6 +397,7 @@
       </div>
       <div class="lookup-status" role="status"></div>
       <div class="lookup-body">
+        <div class="lookup-applied" hidden></div>
         <div class="lookup-candidates" hidden>
           <table>
             <thead>
@@ -280,6 +422,7 @@
     const goBtn = find(".lookup-go");
     const statusEl = find(".lookup-status");
     const errorEl = find("[role=alert]");
+    const appliedWrap = find(".lookup-applied");
     const candidatesWrap = find(".lookup-candidates");
     const tbody = find(".lookup-candidates tbody");
     const diffWrap = find(".lookup-diff");
@@ -308,6 +451,76 @@
         count > 0 ? `Apply ${count} selected` : "Apply selected";
     };
 
+    const renderApplied = () => {
+      const backup = book.onlineBackup;
+      const entries = Object.entries(backup?.fields || {});
+      if (!entries.length) {
+        appliedWrap.hidden = true;
+        appliedWrap.innerHTML = "";
+        return;
+      }
+      const sourceLabel = [backup.title, backup.asin].filter(Boolean).join(" · ");
+      appliedWrap.hidden = false;
+      appliedWrap.innerHTML = `
+        <div class="lookup-applied-head">
+          <div>
+            <strong>Previously applied from Search Online</strong>
+            ${sourceLabel ? `<span class="lookup-hint"> · ${escapeText(sourceLabel)}</span>` : ""}
+          </div>
+          <button type="button" class="lookup-revert-all">Revert all</button>
+        </div>
+        <div class="lookup-applied-list">
+          ${entries
+            .map(
+              ([key, item]) => `
+            <div class="lookup-applied-row">
+              <span class="lookup-field-name">${escapeText(item.label)} <span class="lookup-badge-applied">Applied</span></span>
+              <span class="lookup-val-old">Original: ${item.prev?.display ? escapeText(item.prev.display) : "<em>Empty</em>"}</span>
+              <span class="lookup-val-new">${escapeText(item.applied)}</span>
+              <button type="button" class="lookup-revert-one" data-revert="${escapeText(key)}">Revert</button>
+            </div>`,
+            )
+            .join("")}
+        </div>
+      `;
+      const persistRevert = async (msg) => {
+        if (applying) return;
+        applying = true;
+        dialog.inert = true;
+        showError();
+        try {
+          if (book.id !== -1 && activeId) await saveLibrary();
+          render();
+          renderApplied();
+          renderDiff();
+          notify(msg);
+        } catch (e) {
+          showError(errorMessage(e));
+        } finally {
+          applying = false;
+          dialog.inert = false;
+          updateApplyState();
+        }
+      };
+      appliedWrap.querySelector(".lookup-revert-all").onclick = async () => {
+        const countReverted = revertAllLookupChanges(book);
+        if (countReverted) {
+          await persistRevert(
+            `Reverted ${count(countReverted, "online metadata change")}.`,
+          );
+        }
+      };
+      appliedWrap.querySelectorAll("[data-revert]").forEach((btn) => {
+        btn.onclick = async () => {
+          const key = btn.dataset.revert;
+          const label = book.onlineBackup?.fields?.[key]?.label || key;
+          if (revertLookupField(book, key)) {
+            await persistRevert(`Reverted ${label} to its original value.`);
+          }
+        };
+      });
+    };
+
     const renderDiff = () => {
       const candidate = candidates[selectedIndex];
       if (!candidate) {
@@ -316,12 +529,14 @@
         updateApplyState();
         return;
       }
+      const liveSettings = settings(book);
       const { changes, same } = computeLookupDiff(
         book,
         candidate,
-        s.author,
-        s.genre,
+        liveSettings.author,
+        liveSettings.genre,
       );
+      const appliedFields = book.onlineBackup?.fields || {};
       selectedKeys = new Set(changes.filter((c) => c.checked).map((c) => c.key));
       takeCover = Boolean(candidate.coverUrl && !book.coverPath && !thumbnails.get(book));
 
@@ -330,7 +545,7 @@
           (row) => `
           <label class="lookup-diff-row">
             <input type="checkbox" data-field="${row.key}"${row.checked ? " checked" : ""}>
-            <span class="lookup-field-name">${escapeText(row.label)}</span>
+            <span class="lookup-field-name">${escapeText(row.label)}${appliedFields[row.key] ? ' <span class="lookup-badge-applied">Applied</span>' : ""}</span>
             <span class="lookup-val-old">${row.current ? escapeText(row.current) : "<em>Empty</em>"}</span>
             <span class="lookup-val-new">${escapeText(row.proposed)}</span>
           </label>`,
@@ -340,11 +555,16 @@
       const coverRow = candidate.coverUrl
         ? `<label class="lookup-diff-row">
             <input type="checkbox" data-cover-check${takeCover ? " checked" : ""}>
-            <span class="lookup-field-name">Cover</span>
+            <span class="lookup-field-name">Cover${appliedFields.cover ? ' <span class="lookup-badge-applied">Applied</span>' : ""}</span>
             <span class="lookup-val-old">${book.coverPath || thumbnails.get(book) ? "Existing cover" : "<em>No cover</em>"}</span>
             <span class="lookup-val-new">Audible cover image</span>
           </label>`
         : "";
+
+      const sameLabels = same.map((label) => {
+        const key = FIELDS.find((f) => f.label === label)?.key;
+        return key && appliedFields[key] ? `${label} (applied)` : label;
+      });
 
       diffWrap.hidden = false;
       diffWrap.innerHTML = `
@@ -358,8 +578,8 @@
             : `<p class="lookup-same">Your book already matches this edition.</p>`
         }
         ${
-          same.length
-            ? `<p class="lookup-same">Same as now: ${escapeText(same.join(", "))}</p>`
+          sameLabels.length
+            ? `<p class="lookup-same">Same as now: ${escapeText(sameLabels.join(", "))}</p>`
             : ""
         }
       `;
@@ -485,7 +705,18 @@
       dialog.inert = true;
       showError();
       try {
-        applyLookupSelection(book, candidate, selectedKeys);
+        const liveSettings = settings(book);
+        const keysToApply = new Set(selectedKeys);
+        if (takeCover && candidate.coverUrl) {
+          recordLookupBackup(book, candidate, ["cover"], liveSettings.author, liveSettings.genre);
+        }
+        applyLookupSelection(
+          book,
+          candidate,
+          keysToApply,
+          liveSettings.author,
+          liveSettings.genre,
+        );
         if (takeCover && candidate.coverUrl) {
           const savedPath = await invoke("import_cover", {
             source: candidate.coverUrl,
@@ -514,6 +745,7 @@
     };
 
     dialog.showModal();
+    renderApplied();
     titleInput.select();
     runSearch();
   }
@@ -522,6 +754,8 @@
   global.describeDurationDiff = describeDurationDiff;
   global.computeLookupDiff = computeLookupDiff;
   global.applyLookupSelection = applyLookupSelection;
+  global.revertLookupField = revertLookupField;
+  global.revertAllLookupChanges = revertAllLookupChanges;
 
   if (typeof module !== "undefined" && module.exports) {
     module.exports = {
@@ -530,6 +764,8 @@
       narratorMatches,
       computeLookupDiff,
       applyLookupSelection,
+      revertLookupField,
+      revertAllLookupChanges,
     };
   }
 })(globalThis);

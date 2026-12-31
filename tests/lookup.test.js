@@ -6,6 +6,8 @@ const {
   narratorMatches,
   computeLookupDiff,
   applyLookupSelection,
+  revertLookupField,
+  revertAllLookupChanges,
 } = require("../src/lookup.js");
 
 test("formats durations and compares local vs catalogue runtime", () => {
@@ -72,4 +74,75 @@ test("matches narrators case-insensitively and auto-checks only missing fields",
   assert.equal(book.asin, "B002V1OF70");
   assert.equal(book.isbn, "9781427201430");
   assert.equal(book.description, "Set on Arrakis.");
+});
+
+test("records pre-lookup backup and reverts individual or all overwritten fields", () => {
+  const book = {
+    title: "Original Title",
+    editedTitle: false,
+    over: { author: "Original Author" },
+    description: "Original blurb",
+    tags: {
+      author: "Tag Author",
+      narrator: "Original Narrator",
+    },
+  };
+  const firstCandidate = {
+    asin: "B00FIRST12",
+    isbn: "9780000000001",
+    title: "First Online Title",
+    subtitle: "",
+    authors: ["First Author"],
+    narrators: ["New Narrator"],
+    seriesTitle: "Saga",
+    seriesPart: "1",
+    description: "First online blurb",
+  };
+  const secondCandidate = {
+    asin: "B00SECOND2",
+    isbn: "9780000000002",
+    title: "Second Online Title",
+    subtitle: "",
+    authors: ["Second Author"],
+    narrators: ["New Narrator 2"],
+    seriesTitle: "Saga",
+    seriesPart: "1",
+    description: "Second online blurb",
+  };
+
+  applyLookupSelection(
+    book,
+    firstCandidate,
+    ["title", "author", "narrator", "series", "description"],
+    "Original Author",
+    "",
+  );
+  assert.equal(book.title, "First Online Title");
+  assert.equal(book.editedTitle, true);
+  assert.equal(book.over.author, "First Author");
+  assert.equal(book.narrator, "New Narrator");
+  assert.equal(book.description, "First online blurb");
+  assert.equal(book.onlineBackup.fields.title.prev.title, "Original Title");
+
+  // Applying a second time must keep the TRUE original snapshot before Search Online.
+  applyLookupSelection(book, secondCandidate, ["title"], "First Author", "");
+  assert.equal(book.title, "Second Online Title");
+  assert.equal(book.onlineBackup.fields.title.prev.title, "Original Title");
+
+  // Revert a single overwritten field (title).
+  assert.equal(revertLookupField(book, "title"), true);
+  assert.equal(book.title, "Original Title");
+  assert.equal(book.editedTitle, undefined);
+  assert.equal(book.onlineBackup.fields.title, undefined);
+  // Other applied fields remain until reverted.
+  assert.equal(book.over.author, "First Author");
+
+  // Revert all remaining applied fields.
+  assert.equal(revertAllLookupChanges(book), 4);
+  assert.equal(book.over.author, "Original Author");
+  assert.equal(Object.hasOwn(book, "narrator"), false);
+  assert.equal(Object.hasOwn(book, "seriesTitle"), false);
+  assert.equal(Object.hasOwn(book, "seriesPart"), false);
+  assert.equal(book.description, "Original blurb");
+  assert.equal(book.onlineBackup, undefined);
 });
