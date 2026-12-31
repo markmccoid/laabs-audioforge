@@ -959,8 +959,7 @@ function editor() {
       : "";
   const val = (key) => escapeText(b[key] ?? b.tags?.[key] ?? "");
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master master-compact"><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${showDetails(b)}${sourceLocation}<div class="actions">${button("lookup:" + b.id, "Search Online", "search")}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div></div>${historyPanel(b)}${companionList(b)}
-    ${chapterOverview(b, selection.names)}</section>
+    <div class="studio"><section class="content"><div class="master master-split"><div class="master-summary"><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${showDetails(b)}${sourceLocation}<div class="actions">${button("lookup:" + b.id, "Search Online", "search")}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div><div class="master-chapters">${chapterOverview(b, selection.names)}</div></div>${historyPanel(b)}${companionList(b)}</section>
     <section class="inspector">
       <div class="inspector-cover">
         <div class="editor-art">${cover(b)}</div>

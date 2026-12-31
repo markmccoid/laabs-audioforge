@@ -763,8 +763,58 @@ dialog form > footer {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.master.master-compact {
-  display: block;
+.master.master-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 0.95fr);
+  gap: 24px;
+  align-items: start;
+}
+.master-summary {
+  min-width: 0;
+}
+.master-summary .book-description {
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.master-chapters {
+  min-width: 0;
+  padding-left: 22px;
+  border-left: 1px solid var(--border);
+}
+.master-chapters .summary {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+.master-chapters .summary h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.master-chapters .chapter-preview {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.master-chapters .chapter-preview li {
+  overflow-wrap: anywhere;
+}
+.master-chapters .chapter-more {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+@media (max-width: 1120px) {
+  .master.master-split {
+    grid-template-columns: 1fr;
+  }
+  .master-chapters {
+    padding-left: 0;
+    padding-top: 16px;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
 }
 .inspector-cover {
   display: grid;
