@@ -44,7 +44,7 @@ function appContext() {
   };
   context.globalThis = context;
   vm.createContext(context);
-  for (const file of ["naming.js", "conversion-criteria.js", "app.js", "chapters.js", "folders.js"]) {
+  for (const file of ["naming.js", "conversion-criteria.js", "folder-grouping.js", "app.js", "chapters.js", "folders.js"]) {
     vm.runInContext(
       readFileSync(join(__dirname, "../src", file), "utf8"),
       context,

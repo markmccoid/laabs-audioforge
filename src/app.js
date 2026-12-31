@@ -25,6 +25,7 @@ const icons = {
   save: "M4 3h13l4 4v14H3V3zM8 3v6h8V3M8 21v-7h8v7",
   sun: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM12 1v3m0 16v3M4.2 4.2l2.1 2.1m11.4 11.4 2.1 2.1M1 12h3m16 0h3M4.2 19.8l2.1-2.1m11.4-11.4 2.1-2.1",
   moon: "M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z",
+  chevronDown: "M6 9l6 6 6-6",
 };
 const icon = (k) =>
   `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[k]}"/></svg>`;
@@ -257,7 +258,8 @@ let group = "All books",
   grid = true;
 let sourceQuery = "",
   sourceLimit = 40,
-  loading = "";
+  loading = "",
+  openGroupingMenu = "";
 let unassignedDocuments = [];
 let existing = new Set(),
   checkedOutputs = new Set(),
@@ -321,7 +323,21 @@ const settings = (b) => {
 const bookKey = (b) => b.key || `${activeId}:${b.id}`;
 
 function newBook(
-  { title, files, folder, chapter, source, companions, history, folderSource, folderModifiedAt = null },
+  {
+    title,
+    files,
+    folder,
+    chapter,
+    source,
+    companions,
+    history,
+    folderSource,
+    folderModifiedAt = null,
+    grouping = null,
+    parentFolder = null,
+    parentFolderName = null,
+    parentCount = null,
+  },
   id,
 ) {
   const detected =
@@ -344,6 +360,10 @@ function newBook(
     files,
     folder,
     folderModifiedAt,
+    grouping: grouping ?? null,
+    parentFolder: parentFolder ?? null,
+    parentFolderName: parentFolderName ?? null,
+    parentCount: parentCount ?? null,
     chapter: detected === "Disc folders" ? "One per file" : detected,
     detected,
     group: "Unassigned",
@@ -799,17 +819,68 @@ function bookDurationLabel(book) {
     : `<time class="book-duration" datetime="PT${Math.floor(duration)}S" title="Audiobook duration">${formatElapsedTime(duration)}</time>`;
 }
 
+function renderGroupingControl(b) {
+  if (!b.grouping || b.parentFolder) {
+    return `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
+  }
+  const menuId = `struct:${b.id}`;
+  const isOpen = openGroupingMenu === menuId;
+  const isFlat = b.grouping.kind === "flat";
+  const splitCount = b.grouping.splitCount || b.files.length;
+  const triggerLabel = isFlat ? count(b.files.length, "file") : count(splitCount, "disc");
+  const oneLabel = isFlat ? "One book" : "Discs / parts of one book";
+  const splitLabel = `${splitCount} separate books${isFlat ? " (one per file)" : ""}`;
+  const reason = `${b.grouping.overridden ? "Manual override" : "Auto-detected"} · ${isFlat ? "flat folder" : "nested folders"}`;
+  return `<span class="grouping-wrap">
+    <button type="button" class="grouping-trigger" data-do="toggleGrouping:${menuId}" aria-expanded="${isOpen}" title="${escapeText(reason)}">${escapeText(triggerLabel)}${icon("chevronDown")}</button>
+    ${
+      isOpen
+        ? `<div class="grouping-menu" role="menu">
+            <button type="button" class="grouping-item active" data-do="toggleGrouping:${menuId}"><span class="grouping-mark" aria-hidden="true">✓</span><span>${escapeText(oneLabel)}</span></button>
+            <button type="button" class="grouping-item" data-do="regroup:${b.id}:separate"><span class="grouping-mark" aria-hidden="true"></span><span>${escapeText(splitLabel)}</span></button>
+            <div class="grouping-foot">${escapeText(reason)}</div>
+          </div>`
+        : ""
+    }
+  </span>`;
+}
+
+function renderCollectionTag(b, inline = false) {
+  if (!b.parentFolder) return "";
+  const menuId = `parent:${b.id}`;
+  const isOpen = openGroupingMenu === menuId;
+  const folderName = b.parentFolderName || basename(b.parentFolder);
+  const overridden = Boolean(folderGroupingOverrides(library)[normalizeFolderGroupingKey(b.parentFolder)]);
+  const foot = `${overridden ? "Manual override" : "Auto-detected"}${b.parentCount ? ` · ${count(b.parentCount, "item")} in folder` : ""}`;
+  return `<div class="collection-tag${inline ? " inline" : ""}">
+    <button type="button" class="collection-pill" data-do="toggleGrouping:${menuId}" aria-expanded="${isOpen}" title="Separate book inside ${escapeText(b.parentFolder)}">${icon("folder")}<span class="collection-name">${escapeText(folderName)}</span>${icon("chevronDown")}</button>
+    ${
+      isOpen
+        ? `<div class="grouping-menu" role="menu">
+            <div class="grouping-head">Separate book inside<strong>${escapeText(folderName)}</strong></div>
+            <button type="button" class="grouping-item" data-do="regroup:${b.id}:one"><span class="grouping-mark" aria-hidden="true">↩</span><span>Treat folder as one book</span></button>
+            <div class="grouping-foot">${escapeText(foot)}</div>
+          </div>`
+        : ""
+    }
+  </div>`;
+}
+
 function bookCollection(entries) {
   return `<div class="${grid ? "shelf" : "table"}">${grid ? "" : '<div class="head row"><span></span><span>Book</span><span>Duration</span><span>Source</span><span>Books</span><span>Chapters</span><span>Status</span><span></span></div>'}
     ${entries
       .map((b) => {
         const state = status(b);
+        const hasOpenMenu = openGroupingMenu === `struct:${b.id}` || openGroupingMenu === `parent:${b.id}`;
         const picker = `<input type="checkbox" aria-label="Select ${escapeText(b.title)}" data-pick="${b.id}" ${selected.has(b.id) ? "checked" : ""}>`;
         const duration = bookDurationLabel(b);
         const author = `<em>${escapeText(settings(b).author || "Unknown author")}</em>`;
         const byline = grid ? `<span class="shelf-byline">${author}${duration}</span>` : author;
         const title = `<button class="title" data-do="edit:${b.id}" title="${escapeText(b.title)}">${cover(b)}<span><b>${escapeText(b.title)}</b>${byline}</span></button>`;
-        const source = `<span class="source">${b.files.length === 1 ? escapeText(b.files[0].split(".").pop().toUpperCase()) : count(b.files.length, "file")}</span>`;
+        const tableBookCell = b.parentFolder
+          ? `<div class="table-book-cell">${title}${renderCollectionTag(b, true)}</div>`
+          : title;
+        const source = renderGroupingControl(b);
         const chapters = `<button class="chap" data-do="chapters:${b.id}" title="${escapeText(displayChapter(chapterSource(b)))}">${escapeText(grid ? displayChapter(chapterSource(b)) : chapterSource(b))}</button>`;
         const found = existingOutput(b);
         const outputState = bookOutputState(b);
@@ -838,9 +909,10 @@ function bookCollection(entries) {
         const hiddenBadge = b.hidden ? `<span class="badge" data-state="Hidden">Hidden</span>` : "";
         const badges = `<div class="book-statuses">${hiddenBadge}${historyBadge}${outputBadge}${outputStatusBadge}${serverBadge}${stateBadge}</div>`;
         const edit = `<button class="edit" aria-label="Edit settings for ${escapeText(b.title)}" data-do="options:${b.id}">${icon("edit")}</button>`;
+        const rowClass = hasOpenMenu ? "row menu-open" : "row";
         return grid
-          ? `<article class="row">${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badges}${picker}${edit}</div></article>`
-          : `<article class="row">${picker}${title}${duration}${source}${bookFileLabel(b)}${chapters}${badges}${edit}</article>`;
+          ? `<article class="${rowClass}">${renderCollectionTag(b, false)}${title}<div class="shelf-details">${source}${chapters}${bookFileLabel(b)}</div><div class="shelf-controls">${badges}${picker}${edit}</div></article>`
+          : `<article class="${rowClass}">${picker}${tableBookCell}${duration}${source}${bookFileLabel(b)}${chapters}${badges}${edit}</article>`;
       })
       .join(
         "",
@@ -1869,6 +1941,15 @@ async function action(key, arg, element) {
     case "clearJobs":
       clearFinished();
       return;
+    case "toggleGrouping":
+      openGroupingMenu = openGroupingMenu === arg ? "" : arg;
+      refresh();
+      return;
+    case "regroup": {
+      const [bookIndex, mode] = arg.split(":");
+      await regroupFolder(Number(bookIndex), mode);
+      return;
+    }
     default:
       return;
   }
@@ -1878,12 +1959,23 @@ async function action(key, arg, element) {
 
 document.addEventListener("click", (event) => {
   const element = event.target.closest("[data-do]");
+  if (openGroupingMenu && !event.target.closest(".grouping-wrap, .collection-tag")) {
+    openGroupingMenu = "";
+    refresh();
+  }
   if (!element) return;
   const [key, ...args] = element.dataset.do.split(":");
   action(key, args.join(":"), element).catch((error) => {
     if (panel.open) showFormError(errorMessage(error));
     else notify(errorMessage(error));
   });
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && openGroupingMenu) {
+    openGroupingMenu = "";
+    refresh();
+  }
 });
 
 document.addEventListener("input", ({ target }) => {

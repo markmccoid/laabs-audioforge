@@ -10,7 +10,7 @@ function appContext() {
     window: {},
     document: { addEventListener: noop, querySelector: () => ({ addEventListener: noop }) },
   });
-  for (const file of ["naming.js", "conversion-criteria.js", "app.js", "folders.js", "audiobookshelf.js"])
+  for (const file of ["naming.js", "conversion-criteria.js", "folder-grouping.js", "app.js", "folders.js", "audiobookshelf.js"])
     vm.runInContext(readFileSync(join(__dirname, "../src", file), "utf8"), context, { filename: file });
   return context;
 }

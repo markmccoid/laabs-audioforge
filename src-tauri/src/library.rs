@@ -2,7 +2,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     cmp::{Ordering, Reverse},
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, ReadDir},
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
@@ -15,6 +15,14 @@ mod extras;
 use extras::ScanAssets;
 pub use extras::{book_extras, folder_book_extras, is_companion, Extras};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderGrouping {
+    kind: &'static str,
+    #[serde(rename = "splitCount")]
+    split_count: usize,
+    overridden: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ScannedBook {
     source: String,
@@ -24,6 +32,14 @@ pub struct ScannedBook {
     folder_modified_at: Option<u64>,
     files: Vec<String>,
     chapter: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grouping: Option<FolderGrouping>,
+    #[serde(rename = "parentFolder", skip_serializing_if = "Option::is_none")]
+    parent_folder: Option<String>,
+    #[serde(rename = "parentFolderName", skip_serializing_if = "Option::is_none")]
+    parent_folder_name: Option<String>,
+    #[serde(rename = "parentCount", skip_serializing_if = "Option::is_none")]
+    parent_count: Option<usize>,
     #[serde(flatten)]
     extras: Extras,
 }
@@ -33,8 +49,28 @@ pub async fn scan_library(
     root: String,
     flat: String,
     nested: String,
+    overrides: Option<HashMap<String, String>>,
 ) -> Result<Vec<ScannedBook>, String> {
-    run_blocking(move || scan(Path::new(&root), &flat, &nested)).await
+    let overrides = normalize_overrides(overrides.unwrap_or_default());
+    run_blocking(move || scan_with_overrides(Path::new(&root), &flat, &nested, &overrides)).await
+}
+
+#[tauri::command]
+pub async fn regroup_folder(folder: String, mode: String) -> Result<Vec<ScannedBook>, String> {
+    run_blocking(move || scan_single_folder(Path::new(&folder), &mode)).await
+}
+
+fn normalize_folder_key(path: &str) -> String {
+    path.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+fn normalize_overrides(raw: HashMap<String, String>) -> HashMap<String, String> {
+    raw.into_iter()
+        .filter(|(_, value)| value == "one" || value == "separate")
+        .map(|(key, value)| (normalize_folder_key(&key), value))
+        .collect()
 }
 
 // Backfill old saved libraries without enumerating any directory contents.
@@ -86,7 +122,17 @@ fn collect_paths(root: &Path, accepts: fn(&Path) -> bool) -> Result<Vec<PathBuf>
     Ok(files)
 }
 
+#[cfg(test)]
 fn scan(root: &Path, flat: &str, nested: &str) -> Result<Vec<ScannedBook>, String> {
+    scan_with_overrides(root, flat, nested, &HashMap::new())
+}
+
+fn scan_with_overrides(
+    root: &Path,
+    flat: &str,
+    nested: &str,
+    overrides: &HashMap<String, String>,
+) -> Result<Vec<ScannedBook>, String> {
     let root = scan_root(root)?;
     let mut books = Vec::new();
     let mut assets = ScanAssets::default();
@@ -112,11 +158,49 @@ fn scan(root: &Path, flat: &str, nested: &str) -> Result<Vec<ScannedBook>, Strin
                 }
             });
             if result.is_ok() {
-                group_folder(path, files, flat, nested, &mut books);
+                group_folder(path, files, flat, nested, overrides, &mut books);
             }
         }
     }
 
+    finalize_scanned_books(books, assets)
+}
+
+fn scan_single_folder(folder: &Path, mode: &str) -> Result<Vec<ScannedBook>, String> {
+    if mode != "one" && mode != "separate" {
+        return Err("Folder grouping mode must be 'one' or 'separate'.".into());
+    }
+    let folder = scan_root(folder)?;
+    let mut files = Vec::new();
+    let mut assets = ScanAssets::default();
+    walk_files(&folder, |file| {
+        if is_audio(&file) {
+            files.push(file);
+        } else {
+            assets.record(file);
+        }
+    })?;
+    if files.is_empty() {
+        return Err("No supported audio files were found in this folder.".into());
+    }
+    let mut overrides = HashMap::new();
+    overrides.insert(normalize_folder_key(&path_text(&folder)), mode.to_owned());
+    let mut books = Vec::new();
+    group_folder(
+        folder,
+        files,
+        "One book per folder",
+        "Detect discs and collections",
+        &overrides,
+        &mut books,
+    );
+    finalize_scanned_books(books, assets)
+}
+
+fn finalize_scanned_books(
+    mut books: Vec<(PathBuf, ScannedBook)>,
+    assets: ScanAssets,
+) -> Result<Vec<ScannedBook>, String> {
     assets.attach_to(&mut books);
     let mut modified_dates = BTreeMap::new();
     for (_, book) in &mut books {
@@ -186,6 +270,7 @@ fn group_folder(
     files: Vec<PathBuf>,
     flat: &str,
     nested: &str,
+    overrides: &HashMap<String, String>,
     books: &mut Vec<(PathBuf, ScannedBook)>,
 ) {
     if files.is_empty() {
@@ -209,25 +294,63 @@ fn group_folder(
         }
     }
 
-    let merge = if subfolders.is_empty() {
-        flat != "One book per file"
+    let is_flat = subfolders.is_empty();
+    let split_count = if is_flat {
+        loose.len()
     } else {
-        match nested {
-            "Combine as discs" => true,
-            "Separate books" => false,
-            _ => looks_like_discs(&subfolders, !loose.is_empty()),
+        loose.len() + subfolders.len()
+    };
+    let folder_key = normalize_folder_key(&path_text(&folder));
+    let override_mode = overrides.get(&folder_key).map(String::as_str);
+
+    let merge = match override_mode {
+        Some("one") => true,
+        Some("separate") => false,
+        _ => {
+            if is_flat {
+                flat != "One book per file"
+            } else {
+                match nested {
+                    "Combine as discs" => true,
+                    "Separate books" => false,
+                    _ => looks_like_discs(&subfolders, !loose.is_empty()),
+                }
+            }
         }
     };
 
     if merge {
         loose.extend(subfolders.into_values().flatten());
-        books.push(folder_book(folder, loose));
+        let (path, mut book) = folder_book(folder, loose);
+        if split_count > 1 {
+            book.grouping = Some(FolderGrouping {
+                kind: if is_flat { "flat" } else { "discs" },
+                split_count,
+                overridden: override_mode.is_some(),
+            });
+        }
+        books.push((path, book));
     } else {
-        books.extend(loose.into_iter().map(file_book));
+        let parent_folder = path_text(&folder);
+        let parent_folder_name = folder
+            .file_name()
+            .unwrap_or(folder.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let attach_parent = |mut entry: (PathBuf, ScannedBook)| {
+            if split_count > 1 {
+                entry.1.parent_folder = Some(parent_folder.clone());
+                entry.1.parent_folder_name = Some(parent_folder_name.clone());
+                entry.1.parent_count = Some(split_count);
+            }
+            entry
+        };
+        books.extend(loose.into_iter().map(file_book).map(&attach_parent));
         books.extend(
             subfolders
                 .into_iter()
-                .map(|(child, files)| folder_book(child, files)),
+                .map(|(child, files)| folder_book(child, files))
+                .map(&attach_parent),
         );
     }
 }
@@ -328,6 +451,10 @@ fn make_book(title: String, folder: &Path, mut files: Vec<PathBuf>) -> ScannedBo
         folder_modified_at: None,
         files: files.iter().map(|path| path_text(path)).collect(),
         chapter,
+        grouping: None,
+        parent_folder: None,
+        parent_folder_name: None,
+        parent_count: None,
         extras: Extras::default(),
     }
 }
@@ -973,5 +1100,110 @@ mod tests {
         for name in ["../file.json", "project-../file.json", "preferences.json"] {
             assert!(store.snapshot_path(name).is_err());
         }
+    }
+
+    #[test]
+    fn per_folder_overrides_split_and_merge_independently() {
+        let temp = tempfile::tempdir().unwrap();
+        for path in [
+            "Single/Only.m4b",
+            "Mysteries/Book A.m4b",
+            "Mysteries/Book B.m4b",
+            "KeepTogether/Part 1.mp3",
+            "KeepTogether/Part 2.mp3",
+            "Collection/Alpha/ch1.mp3",
+            "Collection/Beta/ch1.mp3",
+        ] {
+            touch(temp.path(), path);
+        }
+
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            normalize_folder_key(&path_text(&temp.path().join("Mysteries"))),
+            "separate".into(),
+        );
+        overrides.insert(
+            normalize_folder_key(&path_text(&temp.path().join("Collection"))),
+            "one".into(),
+        );
+
+        let books = scan_with_overrides(
+            temp.path(),
+            "One book per folder",
+            "Detect discs and collections",
+            &overrides,
+        )
+        .unwrap();
+
+        let titles: Vec<_> = books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Collection", "KeepTogether", "Book A", "Book B", "Single"]
+        );
+
+        // Merged collection has discs grouping with overridden = true
+        assert_eq!(
+            books[0].grouping,
+            Some(FolderGrouping {
+                kind: "discs",
+                split_count: 2,
+                overridden: true,
+            })
+        );
+        assert!(books[0].parent_folder.is_none());
+
+        // Non-overridden multi-file flat folder has flat grouping with overridden = false
+        assert_eq!(
+            books[1].grouping,
+            Some(FolderGrouping {
+                kind: "flat",
+                split_count: 2,
+                overridden: false,
+            })
+        );
+
+        // Split flat folder children carry parent folder metadata
+        for child in [&books[2], &books[3]] {
+            assert!(child.grouping.is_none());
+            assert_eq!(
+                child.parent_folder.as_deref(),
+                Some(path_text(&temp.path().join("Mysteries")).as_str())
+            );
+            assert_eq!(child.parent_folder_name.as_deref(), Some("Mysteries"));
+            assert_eq!(child.parent_count, Some(2));
+        }
+
+        // Single-file folder has no grouping menu
+        assert!(books[4].grouping.is_none());
+        assert!(books[4].parent_folder.is_none());
+    }
+
+    #[test]
+    fn scan_single_folder_flips_between_separate_and_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("Best Mysteries 2026");
+        touch(&folder, "Alex Finlay - The Anniversary.m4b");
+        touch(&folder, "Alice Feeney - My Husband's Wife.m4b");
+        touch(&folder, "Colson Whitehead - Cool Machine.m4b");
+
+        let split = scan_single_folder(&folder, "separate").unwrap();
+        assert_eq!(split.len(), 3);
+        assert!(split.iter().all(|b| b.parent_folder_name.as_deref() == Some("Best Mysteries 2026")));
+        assert!(split.iter().all(|b| b.parent_count == Some(3)));
+
+        let merged = scan_single_folder(&folder, "one").unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].title, "Best Mysteries 2026");
+        assert_eq!(merged[0].files.len(), 3);
+        assert_eq!(
+            merged[0].grouping,
+            Some(FolderGrouping {
+                kind: "flat",
+                split_count: 3,
+                overridden: true,
+            })
+        );
+        assert!(merged[0].parent_folder.is_none());
+        assert!(scan_single_folder(&folder, "invalid").is_err());
     }
 }
