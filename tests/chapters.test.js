@@ -19,6 +19,7 @@ function appContext() {
   );
   load("naming.js");
   load("conversion-criteria.js");
+  load("folder-grouping.js");
   load("app.js");
   load("chapters.js");
   load("folders.js");
@@ -1065,4 +1066,89 @@ test("manual chapter dragging inserts at the pointer and cancels outside the lis
   point("lostpointercapture", 35);
   assert.equal(markers.size, 0);
   assert.deepEqual(moves, [[0, 2], [2, 0]]);
+});
+
+test("regroupFolder splits a multi-file folder into tagged cards and reverts back to one book", async () => {
+  const context = appContext();
+  const result = JSON.parse(await vm.runInContext(`
+    (async () => {
+      const folder = "L:\\\\Fiction\\\\Best Mysteries 2026";
+      const merged = newBook({
+        title: "Best Mysteries 2026",
+        source: folder,
+        folder,
+        files: [folder + "\\\\A.m4b", folder + "\\\\B.m4b"],
+        grouping: { kind: "flat", splitCount: 2, overridden: false },
+      }, 0);
+      merged.group = "Thrillers";
+      useLibrary("lib-1", { root: "Fiction", source: "L:\\\\Fiction", books: [merged], groups: [{ name: "Thrillers" }], library: {} });
+      globalThis.readErrors = new WeakMap();
+      globalThis.cover = () => "";
+      globalThis.bookFileLabel = () => "";
+      refresh = () => {};
+      refreshExisting = async () => {};
+      let saves = 0;
+      saveLibrary = async () => { saves++; };
+      let notice = "";
+      notify = (msg) => { notice = msg; };
+
+      const beforeHtml = bookCollection(books);
+      invoke = async (command, args) => {
+        if (command === "regroup_folder" && args.mode === "separate") {
+          return [
+            { title: "A", source: folder + "\\\\A.m4b", folder, files: [folder + "\\\\A.m4b"], parentFolder: folder, parentFolderName: "Best Mysteries 2026", parentCount: 2 },
+            { title: "B", source: folder + "\\\\B.m4b", folder, files: [folder + "\\\\B.m4b"], parentFolder: folder, parentFolderName: "Best Mysteries 2026", parentCount: 2 },
+          ];
+        }
+        if (command === "regroup_folder" && args.mode === "one") {
+          return [
+            { title: "Best Mysteries 2026", source: folder, folder, files: [folder + "\\\\A.m4b", folder + "\\\\B.m4b"], grouping: { kind: "flat", splitCount: 2, overridden: true } },
+          ];
+        }
+        throw new Error("Unexpected command: " + command);
+      };
+
+      await regroupFolder(0, "separate");
+      const splitTitles = books.map((b) => b.title);
+      const splitGroups = books.map((b) => b.group);
+      const splitHtml = bookCollection(books);
+      const splitOverride = library.folderGrouping[normalizeFolderGroupingKey(folder)];
+
+      // Active job blocks reverting
+      jobs.push({ key: bookKey(books[0]), status: "Converting" });
+      await regroupFolder(0, "one");
+      const blockedCount = books.length;
+      const blockedNotice = notice;
+      jobs.length = 0;
+
+      // Once idle, reverting collapses back to one book
+      await regroupFolder(1, "one");
+      const mergedTitles = books.map((b) => b.title);
+      const mergedOverride = library.folderGrouping[normalizeFolderGroupingKey(folder)];
+
+      return JSON.stringify({
+        beforeHasChip: beforeHtml.includes("grouping-trigger") && beforeHtml.includes("2 files"),
+        splitTitles,
+        splitGroups,
+        splitHasPill: splitHtml.includes("collection-pill") && splitHtml.includes("Best Mysteries 2026"),
+        splitOverride,
+        blockedCount,
+        blockedNotice,
+        mergedTitles,
+        mergedOverride,
+        saves,
+      });
+    })()
+  `, context));
+
+  assert.equal(result.beforeHasChip, true);
+  assert.deepEqual(result.splitTitles, ["A", "B"]);
+  assert.deepEqual(result.splitGroups, ["Thrillers", "Thrillers"]);
+  assert.equal(result.splitHasPill, true);
+  assert.equal(result.splitOverride, "separate");
+  assert.equal(result.blockedCount, 2);
+  assert.match(result.blockedNotice, /Wait for active or queued conversions/);
+  assert.deepEqual(result.mergedTitles, ["Best Mysteries 2026"]);
+  assert.equal(result.mergedOverride, "one");
+  assert.equal(result.saves, 2);
 });

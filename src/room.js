@@ -3,6 +3,7 @@ let projectWrites = Promise.resolve();
 let preferenceWrites = Promise.resolve();
 let importInProgress = false;
 let projectOpening = false;
+let regroupInProgress = false;
 let existCheck = 0;
 let reviewing = null;
 let queueRunning = false;
@@ -95,6 +96,7 @@ function useLibrary(id, project) {
   groups = project.groups;
   library = project.library;
   selected.clear();
+  openGroupingMenu = "";
   sourceQuery = query = "";
   sourceLimit = 40;
   group = "All books";
@@ -143,6 +145,7 @@ async function openSaved(id) {
         root: project.source,
         flat: prefs.flat,
         nested: prefs.nested,
+        overrides: folderGroupingOverrides(project.library),
       });
       // Opening is non-destructive. The explicit Refresh library action still
       // lets users review removals, including drives that are only partly online.
@@ -279,6 +282,7 @@ async function importAudio(mode) {
           root: folder,
           flat: prefs.flat,
           nested: prefs.nested,
+          overrides: {},
         });
         if (!found.length)
           throw new Error(
@@ -1031,6 +1035,7 @@ async function rescanLibrary() {
       root: originalFolder,
       flat: prefs.flat,
       nested: prefs.nested,
+      overrides: folderGroupingOverrides(library),
     });
   } catch (error) {
     if (currentScan()) throw error;
@@ -1116,6 +1121,80 @@ async function rescanLibrary() {
   );
 }
 
+async function regroupFolder(bookId, mode) {
+  if (!activeId || importInProgress || projectOpening || regroupInProgress) return;
+  if (mode !== "one" && mode !== "separate") return;
+  const book = books[bookId];
+  if (!book) return;
+  const folderPath = mode === "separate" ? book.source || book.folder : book.parentFolder;
+  if (!folderPath) return;
+
+  const isBusyFolder = (entries) =>
+    entries
+      .filter((entry) => bookBelongsToFolder(entry, folderPath))
+      .some((entry) => {
+        const state = status(entry);
+        return state === "Queued" || state === "Converting";
+      });
+
+  if (isBusyFolder(books)) {
+    notify("Wait for active or queued conversions in this folder to finish before regrouping.");
+    return;
+  }
+
+  const id = activeId;
+  const previous = books;
+  regroupInProgress = true;
+  openGroupingMenu = "";
+  refresh();
+  try {
+    const found = await invoke("regroup_folder", { folder: folderPath, mode });
+    if (activeId !== id || books !== previous) return;
+    if (isBusyFolder(books)) {
+      notify("A book in this folder was queued while regrouping. Try again after it finishes.");
+      return;
+    }
+    if (!Array.isArray(found) || !found.length) {
+      throw new Error("No supported audio files were found in this folder.");
+    }
+
+    const replacements = found.map((item) => newBook(item, 0));
+    const { next, nextSelected } = spliceRegroupedBooks(
+      previous,
+      folderPath,
+      replacements,
+      selected,
+      bookKey,
+    );
+
+    const prevOverrides = library.folderGrouping;
+    library.folderGrouping = {
+      ...folderGroupingOverrides(library),
+      [normalizeFolderGroupingKey(folderPath)]: mode,
+    };
+
+    try {
+      await saveLibrary(next);
+    } catch (error) {
+      library.folderGrouping = prevOverrides;
+      throw error;
+    }
+
+    books = next;
+    selected = nextSelected;
+    await refreshExisting();
+    render();
+    const folderLabel = basename(folderPath);
+    notify(
+      mode === "separate"
+        ? `Split "${folderLabel}" into ${count(replacements.length, "separate book")}.`
+        : `Merged "${folderLabel}" into one book.`,
+    );
+  } finally {
+    regroupInProgress = false;
+  }
+}
+
 function planLibraryRefresh(previous, found, { preserveMissing = false } = {}) {
   const bySource = new Map(
     previous.map((b) => [pathKey(b.source || b.folder), b]),
@@ -1153,12 +1232,18 @@ function planLibraryRefresh(previous, found, { preserveMissing = false } = {}) {
     if (preserveMissing && ordered.length !== old.files.length)
       return { ...old, id: index };
     const folderChanged = old.folderModifiedAt !== (item.folderModifiedAt ?? null);
+    const groupingChanged =
+      JSON.stringify(old.grouping ?? null) !== JSON.stringify(item.grouping ?? null) ||
+      (old.parentFolder ?? null) !== (item.parentFolder ?? null) ||
+      (old.parentFolderName ?? null) !== (item.parentFolderName ?? null) ||
+      (old.parentCount ?? null) !== (item.parentCount ?? null);
     if (
       filesChanged ||
       JSON.stringify(old.history ?? null) !==
         JSON.stringify(item.history ?? null) ||
       JSON.stringify(old.companions) !== JSON.stringify(item.companions) ||
-      folderChanged
+      folderChanged ||
+      groupingChanged
     )
       changed++;
     const customOrder = old.customOrder;
@@ -1172,6 +1257,10 @@ function planLibraryRefresh(previous, found, { preserveMissing = false } = {}) {
       history: item.history,
       folder: item.folder,
       folderModifiedAt: item.folderModifiedAt ?? null,
+      grouping: item.grouping ?? null,
+      parentFolder: item.parentFolder ?? null,
+      parentFolderName: item.parentFolderName ?? null,
+      parentCount: item.parentCount ?? null,
       metadataCached: !filesChanged && !folderChanged && old.metadataCached,
       files: customOrder ? [...ordered, ...inputs.values()] : item.files,
       detected: filesChanged ? fresh.detected : old.detected ?? fresh.detected,

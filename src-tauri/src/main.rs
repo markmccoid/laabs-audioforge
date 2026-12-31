@@ -296,6 +296,7 @@ fn main() {
             check_media_tools,
             clear_conversion_marker,
             library::scan_library,
+            library::regroup_folder,
             library::folder_modified_dates,
             library::save_project,
             library::list_projects,
