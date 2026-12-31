@@ -156,6 +156,11 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
         );
         fill_tag(&mut metadata.isbn, &tags, &["isbn"]);
         fill_mp4_extended_tags(&path, &mut metadata);
+        if metadata.asin.is_empty() {
+            if let Some(asin) = crate::catalog::extract_asin_from_path(&path) {
+                metadata.asin = asin;
+            }
+        }
         let duration = [
             audio.info.duration.as_deref(),
             probe.format.duration.as_deref(),
@@ -553,7 +558,7 @@ pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-fn thumbnail(path: &Path, stream: &str) -> Option<String> {
+pub(crate) fn thumbnail(path: &Path, stream: &str) -> Option<String> {
     let output = command("ffmpeg")
         .args([
             "-v",

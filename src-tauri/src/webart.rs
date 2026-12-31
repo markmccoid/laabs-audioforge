@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, io::Write, net::IpAddr, path::Path, time::Duration};
 use tauri::{async_runtime::spawn_blocking, AppHandle, Manager};
 
-const MAX_IMAGE: usize = 12 * 1024 * 1024;
+pub(crate) const MAX_IMAGE: usize = 12 * 1024 * 1024;
 const PUBLIC_URL: &str = "Use a public HTTPS image link.";
 const BAD_IMAGE: &str = "Choose a JPEG, PNG or WebP image under 12 MB.";
 const NETWORK: &str = "Could not reach the website. Check your connection or paste an image.";
@@ -93,7 +93,7 @@ fn data_image(source: &str) -> Result<Vec<u8>, String> {
     STANDARD.decode(data).map_err(|_| BAD_IMAGE.into())
 }
 
-fn valid_host(url: &Url) -> Result<&str, String> {
+pub(crate) fn valid_host(url: &Url) -> Result<&str, String> {
     if url.scheme() != "https"
         || url.port().is_some()
         || !url.username().is_empty()
@@ -132,7 +132,7 @@ fn public(address: IpAddr) -> bool {
     }
 }
 
-async fn fetch(mut url: Url, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch(mut url: Url, limit: usize) -> Result<Vec<u8>, String> {
     for _ in 0..4 {
         let host = valid_host(&url)?;
         // Pin the validated addresses for this request. A redirect gets a fresh check.
@@ -180,7 +180,7 @@ async fn fetch(mut url: Url, limit: usize) -> Result<Vec<u8>, String> {
     Err("Too many redirects. Paste the image instead.".into())
 }
 
-fn store(dir: &Path, bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn store(dir: &Path, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_IMAGE {
         return Err(BAD_IMAGE.into());
     }

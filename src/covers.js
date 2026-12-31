@@ -38,7 +38,11 @@ function openCoverPicker(book, staged, incoming) {
     staged?.query ??
     [book.title, settings(book).author].filter(Boolean).join(" ");
   covers.innerHTML = `
-    <div class="art-heading"><h2 id="covers-title">Change cover</h2><span>Apple Books · Audiobooks</span></div>
+    <div class="art-heading"><h2 id="covers-title">Change cover</h2><span>Audible · Apple Books · Libro.fm</span></div>
+    <section class="art-compare" aria-label="Quick cover comparison">
+      <div class="art-compare-head"><small>QUICK COMPARE</small><span class="art-compare-status">Checking Audible, Apple Books &amp; Libro.fm…</span></div>
+      <div class="art-compare-grid"></div>
+    </section>
     <div class="art-search">
       <input type="search" placeholder="Book title, author or image URL" aria-label="Book title, author or image URL" autofocus>
       <button class="primary">${icon("search")} Search</button>
@@ -62,6 +66,8 @@ function openCoverPicker(book, staged, incoming) {
   const find = (s) => covers.querySelector(s);
   const input = find("input"),
     grid = find(".art-grid"),
+    compareGrid = find(".art-compare-grid"),
+    compareStatus = find(".art-compare-status"),
     status = find(".art-status"),
     error = find("[role=alert]"),
     apply = find(".art-apply"),
@@ -234,11 +240,92 @@ function openCoverPicker(book, staged, incoming) {
       covers.inert = false;
     }
   };
+  async function loadQuickCompare() {
+    const s = settings(book);
+    const currentImg = staged?.image ?? customArt.get(book) ?? thumbnails.get(book);
+    const currentDims = staged ? staged.dims ?? null : coverDimensions(book) ?? null;
+    const currentArea =
+      currentDims?.width && currentDims?.height
+        ? currentDims.width * currentDims.height
+        : 0;
+    const renderCompare = (items) => {
+      if (!active()) return;
+      const best = items
+        .filter((item) => item.status === "found" && item.width && item.height)
+        .filter((item) => item.width * item.height > currentArea)
+        .sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      compareGrid.replaceChildren();
+      const nowCard = document.createElement("div");
+      nowCard.className = "art-compare-card is-now";
+      nowCard.innerHTML = `<div class="art-compare-thumb">${currentImg ? `<img src="${currentImg}" alt="Current cover">` : `<span>${icon("book")}</span>`}</div><strong>Now</strong>${formatCoverDimensions(currentDims) || '<span class="cover-dims">Current</span>'}`;
+      compareGrid.append(nowCard);
+      for (const item of items) {
+        const isFound = item.status === "found" && item.path && item.preview;
+        const card = document.createElement(isFound ? "button" : "div");
+        card.className = "art-compare-card" + (best === item ? " is-best" : "");
+        if (isFound) {
+          card.type = "button";
+          card.setAttribute("aria-pressed", path === item.path ? "true" : "false");
+          const itemDims =
+            item.width && item.height
+              ? { width: item.width, height: item.height }
+              : null;
+          card.innerHTML = `<div class="art-compare-thumb"><img src="${item.preview}" alt="${escapeText(item.label)} cover">${best === item ? '<span class="art-best-tag">Sharpest</span>' : ""}</div><strong>${escapeText(item.label)}</strong>${formatCoverDimensions(itemDims)}`;
+          card.onclick = () => {
+            ++pickId;
+            path = item.path;
+            image = item.preview;
+            dims = itemDims;
+            covers
+              .querySelectorAll("[aria-pressed=true]")
+              .forEach((n) => n.setAttribute("aria-pressed", "false"));
+            card.setAttribute("aria-pressed", "true");
+            message();
+            showPreview(item.label + " cover");
+          };
+        } else {
+          card.innerHTML = `<div class="art-compare-thumb is-empty"><span>${escapeText(item.message || "Not found")}</span></div><strong>${escapeText(item.label)}</strong><span class="cover-dims">${item.status === "waiting" ? "Checking…" : "Unavailable"}</span>`;
+        }
+        compareGrid.append(card);
+      }
+      if (items.some((item) => item.status === "waiting")) {
+        compareStatus.textContent = "Checking Audible, Apple Books & Libro.fm…";
+      } else if (best) {
+        compareStatus.textContent = `${best.label} has a sharper cover (${best.width} × ${best.height} px)`;
+      } else if (items.some((item) => item.status === "found")) {
+        compareStatus.textContent = "Click any source to preview";
+      } else {
+        compareStatus.textContent = "No automatic matches — search below or drop an image";
+      }
+    };
+    renderCompare([
+      { source: "audible", label: "Audible", status: "waiting", message: "Checking…" },
+      { source: "apple", label: "Apple Books", status: "waiting", message: "Checking…" },
+      { source: "libro", label: "Libro.fm", status: "waiting", message: "Checking…" },
+    ]);
+    try {
+      const region = localStorage.getItem("audioforge.region") || "us";
+      const items = await invoke("fetch_better_covers", {
+        title: book.title || "",
+        author: s.author || "",
+        asin: book.asin ?? book.tags?.asin ?? "",
+        isbn: book.isbn ?? book.tags?.isbn ?? "",
+        region,
+      });
+      if (!active()) return;
+      renderCompare(Array.isArray(items) ? items : []);
+    } catch {
+      if (active()) {
+        compareStatus.textContent = "Quick compare unavailable — search below or drop an image";
+      }
+    }
+  }
   input.value = query;
   showPreview("Current cover");
   covers.showModal();
   input.select();
   covers.receive = pick;
+  loadQuickCompare();
   if (incoming) {
     status.textContent = "Search for more covers above.";
     pick(incoming);

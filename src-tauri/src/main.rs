@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audiobookshelf;
+mod catalog;
 mod engine;
 mod library;
 mod metadata;
@@ -279,6 +280,8 @@ fn main() {
             metadata::preview_cover,
             webart::search_covers,
             webart::import_cover,
+            catalog::search_online_metadata,
+            catalog::fetch_better_covers,
             existing_outputs,
             audiobookshelf::match_audiobookshelf_folders,
             audiobookshelf::match_audiobookshelf_subfolders,
