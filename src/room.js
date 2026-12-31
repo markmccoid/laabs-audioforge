@@ -548,9 +548,12 @@ async function review(
         clearGenre: book.over?.genre === "",
         narrator: book.narrator ?? book.tags?.narrator ?? "",
         year: book.year ?? book.tags?.year ?? "",
-        seriesTitle: book.seriesTitle ?? "",
-        seriesPart: book.seriesPart ?? "",
-        description: book.description ?? "",
+        seriesTitle: book.seriesTitle ?? book.tags?.seriesTitle ?? "",
+        seriesPart: book.seriesPart ?? book.tags?.seriesPart ?? "",
+        description: book.description ?? book.tags?.description ?? "",
+        publisher: book.publisher ?? book.tags?.publisher ?? "",
+        asin: book.asin ?? book.tags?.asin ?? "",
+        isbn: book.isbn ?? book.tags?.isbn ?? "",
         clearKeywordTags: Boolean(s.clearKeywordTags),
         coverPath: book.coverPath || null,
         companions:
@@ -772,6 +775,7 @@ function renderQueue() {
   const counts = document.querySelector(".queue-counts");
   if (counts) counts.innerHTML = queueCounts();
   if (view === "library") refresh();
+  else if (view === "sources") refreshBookshelfCounts();
 }
 
 function scheduleHistorySave() {

@@ -120,7 +120,6 @@ pub(crate) fn encode_streaming(
                     "-v",
                     "error",
                     "-nostdin",
-                    "-xerror",
                     "-protocol_whitelist",
                     "file,pipe",
                     "-i",

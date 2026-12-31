@@ -780,7 +780,7 @@ test("opening saved libraries rescans, preserves edits and covers, and keeps off
   assert.match(result.notice, /unavailable/);
 });
 
-test("title cleanup saves app and library defaults and recognizes legacy outputs", async () => {
+test("title cleanup saves app, library and bookshelf defaults and recognizes legacy outputs", async () => {
   const context = appContext();
   const result = await vm.runInContext(`
     (async () => {
@@ -820,8 +820,26 @@ test("title cleanup saves app and library defaults and recognizes legacy outputs
       await save({ ...enabled, removeAbridgedLabels: "" });
       const libraryPath = output(book);
       settingsForm("defaults");
+      const librarySavedHtml = html;
+      const shelf = { name: "Science" };
+      groups = [shelf];
+      book.group = shelf.name;
+      settingsForm("defaults", null, shelf);
+      const shelfInheritedHtml = html;
+      await save({ ...enabled, removeTitleSubtitle: "" });
+      const shelfPath = output(book);
+      const shelfOverrides = Object.fromEntries(titleCleanupKeys.filter(key => Object.hasOwn(shelf, key)).map(key => [key, shelf[key]]));
+      book.group = "Unassigned";
+      const otherShelfPath = output(book);
+      book.group = shelf.name;
+      settingsForm("group", null, shelf);
+      const shelfSavedHtml = html;
+      await save({ ...enabled, removeAbridgedLabels: "" });
+      const resetShelfPath = output(book);
+      const clearedShelfOverrides = titleCleanupKeys.every(key => !Object.hasOwn(shelf, key));
       return { currentPath, detected, appHtml, libraryHtml, inheritedHtml,
-        librarySavedHtml: html, appPath, libraryPath };
+        librarySavedHtml, appPath, libraryPath, shelfInheritedHtml, shelfSavedHtml,
+        shelfPath, shelfOverrides, otherShelfPath, resetShelfPath, clearedShelfOverrides };
     })()
   `, context);
   assert.equal(result.currentPath, "D:/Output/AB.m4b");
@@ -836,6 +854,16 @@ test("title cleanup saves app and library defaults and recognizes legacy outputs
   assert.match(result.librarySavedHtml, /name="removeTitleSubtitle" checked/);
   assert.doesNotMatch(result.librarySavedHtml, /name="removeAbridgedLabels" checked/);
   assert.equal(result.libraryPath, "D:/Output/AB [Unabridged].m4b");
+  assert.match(result.shelfInheritedHtml, /<legend>Title cleanup<\/legend>/);
+  assert.doesNotMatch(result.shelfInheritedHtml, /name="removeAbridgedLabels" checked/);
+  assert.match(result.shelfInheritedHtml, /name="removeTitleSubtitle" checked/);
+  assert.match(result.shelfSavedHtml, /name="removeAbridgedLabels" checked/);
+  assert.doesNotMatch(result.shelfSavedHtml, /name="removeTitleSubtitle" checked/);
+  assert.deepEqual({ ...result.shelfOverrides }, { removeAbridgedLabels: true, removeTitleSubtitle: false });
+  assert.equal(result.shelfPath, "D:/Output/AB Subtitle.m4b");
+  assert.equal(result.otherShelfPath, result.libraryPath);
+  assert.equal(result.resetShelfPath, result.libraryPath);
+  assert.equal(result.clearedShelfOverrides, true);
 });
 
 test("Book Details prefills inherited text and saves edited metadata and naming", async () => {

@@ -9,6 +9,9 @@
     narrator: "Narrator",
     year: "Year",
     genre: "Genre",
+    publisher: "Publisher",
+    asin: "ASIN",
+    isbn: "ISBN",
     ext: "Output extension",
     format: "Format",
   };
@@ -111,6 +114,9 @@
       narrator: value("narrator"),
       year: value("year"),
       genre: value("genre"),
+      publisher: value("publisher"),
+      asin: value("asin"),
+      isbn: value("isbn"),
       format: String(settings.format || "M4B").toLowerCase(),
       ext: String(settings.format || "M4B").toLowerCase(),
     };
@@ -202,7 +208,16 @@
           ? inputValue(name)
           : inputValue(name) || (!app && inherited[name]) ||
             sampleBook[name] || sampleBook.tags?.[name] || "";
-      for (const name of ["title", "narrator", "year", "seriesTitle", "seriesPart"])
+      for (const name of [
+        "title",
+        "narrator",
+        "year",
+        "seriesTitle",
+        "seriesPart",
+        "publisher",
+        "asin",
+        "isbn",
+      ])
         if (form.elements[name]) next[name] = inputValue(name);
       return next;
     };
@@ -253,6 +268,9 @@
       "genre",
       "seriesTitle",
       "seriesPart",
+      "publisher",
+      "asin",
+      "isbn",
     ])
       form.elements[name]?.addEventListener("input", update);
     help?.addEventListener("click", () => {

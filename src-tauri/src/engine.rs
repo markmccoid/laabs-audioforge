@@ -66,6 +66,12 @@ pub struct Conversion {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub asin: String,
+    #[serde(default)]
+    pub isbn: String,
+    #[serde(default)]
     pub clear_keyword_tags: bool,
     #[serde(default)]
     pub quality: String,
@@ -112,6 +118,9 @@ impl Default for Conversion {
             series_title: String::new(),
             series_part: String::new(),
             description: String::new(),
+            publisher: String::new(),
+            asin: String::new(),
+            isbn: String::new(),
             clear_keyword_tags: false,
             quality: "Adaptive · Balanced".into(),
             audio_profile: None,
@@ -550,9 +559,7 @@ pub fn convert(
     if fs::metadata(staged.path()).map_err(workspace_error)?.len() == 0 {
         return Err("FFmpeg produced an empty audio file.".into());
     }
-    if request.clear_keyword_tags && matches!(format, OutputFormat::M4b | OutputFormat::M4a) {
-        tags::clear_mp4_keyword_tags(staged.path())?;
-    }
+    tags::apply_post_conversion_tags(staged.path(), &request, format)?;
     if matches!(format, OutputFormat::M4b | OutputFormat::M4a)
         && (inputs.len() > 1 || expected_audio_seconds.is_some())
     {
@@ -756,8 +763,8 @@ pub(crate) fn apply_metadata_args(
         ("genre", &request.genre),
         ("composer", &request.narrator),
         (series_key, &request.series_title),
-        ("disc", &request.series_part),
         ("comment", &request.description),
+        ("publisher", &request.publisher),
         ("date", &request.year),
     ] {
         if !value.is_empty() || (key == "genre" && request.clear_genre) {

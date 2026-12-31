@@ -525,7 +525,31 @@ function paint() {
   }
 }
 
-function navigation() {
+function bookshelfMissingCounts() {
+  const counts = new Map();
+  for (const book of books) {
+    if (book.hidden || !book.on || groupOf(book)?.disabled ||
+        engineMode(settings(book).mode) === "update-in-place" ||
+        audiobookshelfFolders(book).length || bookOutputState(book) !== "missing") continue;
+    counts.set(book.group, (counts.get(book.group) || 0) + 1);
+    counts.set("All books", (counts.get("All books") || 0) + 1);
+  }
+  return counts;
+}
+
+const missingCountLabel = (counts, name) => counts.get(name) ? ` (${counts.get(name)})` : "";
+const bookshelfCount = (counts, name) =>
+  `<span data-bookshelf-count="${escapeText(name)}" title="Books missing from destination">${missingCountLabel(counts, name)}</span>`;
+
+function refreshBookshelfCounts() {
+  const labels = document.querySelectorAll("[data-bookshelf-count]");
+  if (!labels.length) return;
+  const counts = bookshelfMissingCounts();
+  for (const label of labels)
+    label.textContent = missingCountLabel(counts, label.dataset.bookshelfCount);
+}
+
+function navigation(missingCounts = new Map()) {
   const nav = [
     ["home", "Home"],
     ["library", "Library"],
@@ -537,12 +561,7 @@ function navigation() {
     .join("");
   const shelves = ["All books", ...groupNames()]
     .map((name) =>
-      button(
-        "group:" + name,
-        name,
-        "folder",
-        view === "library" && name === group ? "active" : "",
-      ),
+      `<button type="button" data-do="group:${escapeText(name)}" class="${view === "library" && name === group ? "active" : ""}">${icon("folder")}<span>${escapeText(name)}${bookshelfCount(missingCounts, name)}</span></button>`,
     )
     .join("");
   const dark = effectiveTheme() === "dark";
@@ -562,8 +581,9 @@ function render() {
     sources: sourcesView,
     queue: queueView,
   };
+  const missingCounts = activeId && ["library", "sources"].includes(view) ? bookshelfMissingCounts() : new Map();
   $("#app").innerHTML =
-    navigation() +
+    navigation(missingCounts) +
     '<main id="main" tabindex="-1">' +
     (mediaToolsWarning
       ? '<section class="tool-warning" role="status"><span>' +
@@ -577,7 +597,7 @@ function render() {
         escapeText(loading) +
         "</p>"
       : "") +
-    views[view]() +
+    (view === "library" ? libraryView(missingCounts) : views[view]()) +
     "</main>";
   paint();
   loadDisplayedBooks();
@@ -611,13 +631,13 @@ function bookshelfDefaultsBanner() {
   </div>`;
 }
 
-function libraryView() {
+function libraryView(missingCounts = bookshelfMissingCounts()) {
   if (!activeId)
     return `<header><h1>Library</h1></header><div class="empty"><h2>Open an audiobook library</h2><p>Choose the folder that holds your books. AudioForge will scan it and save a library you can return to.</p>${button("open", "Open library folder", "folder", "primary")}${recent.length ? button("last", "Resume last library", "next") : ""}</div>`;
   const libraryFilter = isAllVisible() ? "All statuses" : filter;
   const viewButton = (value, label) =>
     `<button type="button" data-do="libraryFilter:${value}" aria-pressed="${libraryFilter === value}" class="${libraryFilter === value ? "primary" : ""}">${label}</button>`;
-  return `<header class="bookshelf-header"><div class="line bookshelf-heading"><h1>${escapeText(group === "All books" ? root : group)}</h1><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("audiobookshelfScan", "Find on Audiobookshelf", "search")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></div>
+  return `<header class="bookshelf-header"><div class="line bookshelf-heading"><h1>${escapeText(group === "All books" ? root : group)}${bookshelfCount(missingCounts, group)}</h1><div class="line">${button("open", "Open library folder", "folder")}${button("rescan", "Refresh library", "refresh")}${button("audiobookshelfScan", "Find on Audiobookshelf", "search")}${filter !== "Hidden" ? button("review", "Review conversion", "next", "primary") : ""}</div></div>
     ${bookshelfDefaultsBanner()}</header>
     <div class="library-filters" role="group" aria-label="Library view">${viewButton(NEEDS_CONVERSION, NEEDS_CONVERSION)}${viewButton("All statuses", "All visible")}${viewButton("Hidden", "Hidden")}</div>
     <div class="tools"><div class="search">${icon("search")}<input id="search" placeholder="Search title or author" aria-label="Search title or author" value="${escapeText(query)}"></div>
@@ -847,7 +867,7 @@ function editor() {
     ? `<div class="book-location"><small>OUTPUT LOCATION</small>${locationButton("openBookOutput", convertedOutput, convertedOutput, "Open converted output folder")}</div>`
     : "";
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}${sourceLocation}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div>${historyPanel(b)}${companionList(b)}
+    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${typeof formatCoverDimensions === "function" ? formatCoverDimensions(coverDimensions(b)) : ""}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}${sourceLocation}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div>${historyPanel(b)}${companionList(b)}
     ${chapterOverview(b, selection.names)}</section>
     <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${outputLocation}${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</section></div>`;
 }
@@ -897,6 +917,7 @@ function sourcesView() {
 }
 
 function refresh() {
+  refreshBookshelfCounts();
   const list = $("#results");
   if (list) {
     list.innerHTML = results();
@@ -1028,7 +1049,7 @@ const conversionFields = [
 
 function settingsForm(type, b, bookshelf) {
   const app = type === "app";
-  const showTitleCleanup = app || (!b && !bookshelf);
+  const showTitleCleanup = !b;
   const target = app ? prefs : b ? b.over : bookshelf || library;
   const inherited = b
     ? settings({ ...b, over: {} })
@@ -1062,30 +1083,34 @@ function settingsForm(type, b, bookshelf) {
         pattern: inherited.pattern || DEFAULTS.pattern,
       }
     : {};
+  const authorField = field(
+      "author",
+      app ? "Default author" : b ? "Author" : "Author · blank uses default",
+      target.author ?? bookTextDefaults.author,
+    );
+  const genreField = field(
+      "genre",
+      app ? "Default genre" : b ? "Genre" : "Genre · blank uses default",
+      target.genre ?? (b ? inherited.genre : ""),
+    );
   const credits =
     (app
       ? select("theme", "Appearance", THEMES, normalizeTheme(prefs.theme)) +
         check("autoStartQueue", "Auto-start queued conversions", prefs.autoStartQueue)
       : "") +
-    field(
-      "author",
-      app ? "Default author" : b ? "Author" : "Author · blank uses default",
-      target.author ?? bookTextDefaults.author,
-    ) +
-    (b ? field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) : "") +
-    field(
-      "genre",
-      app ? "Default genre" : b ? "Genre" : "Genre · blank uses default",
-      target.genre ?? (b ? inherited.genre : ""),
-    );
+    (b ? authorField + field("narrator", "Narrator", b.narrator ?? b.tags?.narrator) + genreField
+      : genreField + authorField);
   const metadata = b
     ? bookArtFields(b) +
       field("title", "Title", b.title) +
       credits +
       field("year", "Year", b.year ?? b.tags?.year) +
-      field("seriesTitle", "Series title", b.seriesTitle ?? "") +
-      field("seriesPart", "Series part / book #", b.seriesPart ?? "") +
-      `<label>Description<textarea name="description" rows="3">\n${escapeText(b.description)}</textarea></label>`
+      field("seriesTitle", "Series title", b.seriesTitle ?? b.tags?.seriesTitle ?? "") +
+      field("seriesPart", "Series part / book #", b.seriesPart ?? b.tags?.seriesPart ?? "") +
+      field("publisher", "Publisher", b.publisher ?? b.tags?.publisher ?? "") +
+      field("asin", "ASIN", b.asin ?? b.tags?.asin ?? "") +
+      field("isbn", "ISBN", b.isbn ?? b.tags?.isbn ?? "") +
+      `<label>Description<textarea name="description" rows="3">\n${escapeText(b.description ?? b.tags?.description ?? "")}</textarea></label>`
     : credits;
   const membership = b && b.id !== -1
     ? select("group", "Bookshelf", groupNames(), b.group) +
@@ -1285,14 +1310,19 @@ function settingsForm(type, b, bookshelf) {
         applyBookArt(form, b, data);
         if (b.title !== data.title.trim()) b.editedTitle = true;
         b.title = data.title.trim();
-        for (const key of ["narrator", "year"]) {
-          if (data[key].trim() === (b.tags?.[key] || "")) delete b[key];
-          else b[key] = data[key].trim();
-        }
-        for (const key of ["seriesTitle", "seriesPart", "description"]) {
+        for (const key of [
+          "narrator",
+          "year",
+          "seriesTitle",
+          "seriesPart",
+          "description",
+          "publisher",
+          "asin",
+          "isbn",
+        ]) {
           const val = (data[key] ?? "").trim();
-          if (val) b[key] = val;
-          else delete b[key];
+          if (val === (b.tags?.[key] || "")) delete b[key];
+          else b[key] = val;
         }
         if (data.group) {
           b.group = data.group;

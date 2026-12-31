@@ -56,7 +56,7 @@ fn matches(payload: &serde_json::Value) -> Result<Vec<Cover>, String> {
                         .or_else(|| item["trackName"].as_str())?
                         .into(),
                     author: item["artistName"].as_str().unwrap_or_default().into(),
-                    url: url.as_str().replace("100x100bb", "600x600bb"),
+                    url: url.as_str().replace("100x100bb", "3000x3000bb"),
                 })
             } else {
                 None
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "One");
         assert_eq!(rows[0].author, "Author");
-        assert!(rows[0].url.ends_with("600x600bb.jpg"));
+        assert!(rows[0].url.ends_with("3000x3000bb.jpg"));
     }
 
     #[test]
