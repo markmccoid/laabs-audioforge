@@ -1,10 +1,12 @@
-use super::{chapters, probe, process, workspace_error, Conversion};
-use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use super::{chapters, probe, process, workspace_error, Conversion, OutputFormat};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
+use lofty::file::AudioFile;
+use lofty::id3::v2::{ExtendedTextFrame, Frame, FrameId, Id3v2Tag, TextInformationFrame};
+use lofty::mpeg::MpegFile;
 use lofty::picture::{MimeType, Picture, PictureType};
-use lofty::probe::Probe as LoftyProbe;
-use lofty::tag::{Accessor, ItemKey, Tag, TagType};
-use mp4ameta::{Data, Fourcc, Img, MediaType, Tag as Mp4Tag};
+use lofty::tag::Accessor;
+use lofty::TextEncoding;
+use mp4ameta::{Data, Fourcc, FreeformIdent, Img, MediaType, Tag as Mp4Tag};
 use std::fs::{self, File};
 use std::io;
 use std::path::Path;
@@ -12,18 +14,138 @@ use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
 
 const KEYW_IDENT: Fourcc = Fourcc(*b"keyw");
+const DESC_IDENT: Fourcc = Fourcc(*b"desc");
+const LDES_IDENT: Fourcc = Fourcc(*b"ldes");
 
-/// Remove iTunes/podcast `keyw` atoms from an M4B/M4A file in place using native Rust (`mp4ameta`).
-pub(crate) fn clear_mp4_keyword_tags(path: &Path) -> Result<(), String> {
-    let mut tag = Mp4Tag::read_from_path(path)
-        .map_err(|error| format!("Could not read MP4 tags from '{}': {error}", path.display()))?;
-    if tag.data_of(&KEYW_IDENT).next().is_none() {
-        return Ok(());
+// Audiobookshelf reads these iTunes/Audible freeform atoms first (`server/utils/prober.js`).
+pub(crate) const SERIES_IDENT: FreeformIdent<'static> =
+    FreeformIdent::new("com.apple.iTunes", "series");
+pub(crate) const SERIES_PART_IDENT: FreeformIdent<'static> =
+    FreeformIdent::new("com.apple.iTunes", "series-part");
+pub(crate) const PUBLISHER_IDENT: FreeformIdent<'static> =
+    FreeformIdent::new("com.apple.iTunes", "publisher");
+pub(crate) const ASIN_IDENT: FreeformIdent<'static> =
+    FreeformIdent::new("com.audible", "asin");
+pub(crate) const ISBN_IDENT: FreeformIdent<'static> =
+    FreeformIdent::new("com.apple.iTunes", "ISBN");
+
+/// Apply extended audiobook tags (series, series-part, description, publisher, ASIN, ISBN)
+/// and optional keyword cleanup after FFmpeg produces a converted or pass-through output file.
+pub(crate) fn apply_post_conversion_tags(
+    path: &Path,
+    request: &Conversion,
+    format: OutputFormat,
+) -> Result<(), String> {
+    let has_extended = !request.series_title.is_empty()
+        || !request.series_part.is_empty()
+        || !request.description.is_empty()
+        || !request.publisher.is_empty()
+        || !request.asin.is_empty()
+        || !request.isbn.is_empty();
+
+    match format {
+        OutputFormat::M4b | OutputFormat::M4a => {
+            if !has_extended && !request.clear_keyword_tags {
+                return Ok(());
+            }
+            let mut tag = Mp4Tag::read_from_path(path).map_err(|error| {
+                format!("Could not read MP4 tags from '{}': {error}", path.display())
+            })?;
+            apply_mp4_extended_tags(&mut tag, request);
+            tag.write_to_path(path).map_err(|error| {
+                format!("Could not update MP4 tags on '{}': {error}", path.display())
+            })?;
+            Ok(())
+        }
+        OutputFormat::Mp3 => {
+            if !has_extended {
+                return Ok(());
+            }
+            apply_mp3_extended_txxx(path, request)
+        }
     }
-    tag.remove_data_of(&KEYW_IDENT);
-    tag.write_to_path(path)
-        .map_err(|error| format!("Could not update MP4 tags on '{}': {error}", path.display()))?;
-    Ok(())
+}
+
+fn apply_mp4_extended_tags(tag: &mut Mp4Tag, request: &Conversion) {
+    if !request.series_title.is_empty() {
+        tag.set_tv_show_name(&request.series_title);
+        tag.set_data(SERIES_IDENT, Data::Utf8(request.series_title.clone()));
+    }
+    if !request.series_part.is_empty() {
+        tag.set_data(SERIES_PART_IDENT, Data::Utf8(request.series_part.clone()));
+    }
+    if !request.description.is_empty() {
+        tag.set_comment(&request.description);
+        tag.set_data(DESC_IDENT, Data::Utf8(request.description.clone()));
+        tag.set_data(LDES_IDENT, Data::Utf8(request.description.clone()));
+    }
+    if !request.publisher.is_empty() {
+        tag.set_data(PUBLISHER_IDENT, Data::Utf8(request.publisher.clone()));
+    }
+    if !request.asin.is_empty() {
+        tag.set_data(ASIN_IDENT, Data::Utf8(request.asin.clone()));
+    }
+    if !request.isbn.is_empty() {
+        tag.set_data(ISBN_IDENT, Data::Utf8(request.isbn.clone()));
+    }
+    if request.clear_keyword_tags {
+        tag.remove_data_of(&KEYW_IDENT);
+    }
+}
+
+fn set_id3_txxx(tag: &mut Id3v2Tag, description: &str, value: &str) {
+    tag.insert(Frame::UserText(ExtendedTextFrame::new(
+        TextEncoding::UTF16,
+        description.to_owned(),
+        value.to_owned(),
+    )));
+}
+
+fn apply_id3_extended_frames(tag: &mut Id3v2Tag, request: &Conversion) {
+    if !request.series_title.is_empty() {
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(std::borrow::Cow::Borrowed("TIT1")),
+            TextEncoding::UTF16,
+            request.series_title.clone(),
+        )));
+        set_id3_txxx(tag, "SERIES", &request.series_title);
+    }
+    if !request.series_part.is_empty() {
+        set_id3_txxx(tag, "SERIES-PART", &request.series_part);
+    }
+    if !request.publisher.is_empty() {
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(std::borrow::Cow::Borrowed("TPUB")),
+            TextEncoding::UTF16,
+            request.publisher.clone(),
+        )));
+    }
+    if !request.asin.is_empty() {
+        set_id3_txxx(tag, "ASIN", &request.asin);
+    }
+    if !request.isbn.is_empty() {
+        set_id3_txxx(tag, "ISBN", &request.isbn);
+    }
+}
+
+fn apply_mp3_extended_txxx(path: &Path, request: &Conversion) -> Result<(), String> {
+    let mut file = File::open(path)
+        .map_err(|error| format!("Could not open MP3 for tagging: {error}"))?;
+    let mut mpeg = MpegFile::read_from(
+        &mut file,
+        ParseOptions::new()
+            .read_properties(false)
+            .parsing_mode(ParsingMode::Relaxed),
+    )
+    .map_err(|error| format!("Could not read MP3 tags: {error}"))?;
+    drop(file);
+    if mpeg.id3v2().is_none() {
+        mpeg.set_id3v2(Id3v2Tag::default());
+    }
+    let tag = mpeg.id3v2_mut().ok_or("Could not initialize ID3v2 tag.")?;
+    apply_id3_extended_frames(tag, request);
+    mpeg.save_to_path(path, WriteOptions::new().use_id3v23(true))
+        .map_err(|error| format!("Could not write MP3 tags: {error}"))
 }
 
 /// Atomically update metadata and optional cover art on a single `.m4b`, `.m4a`, or `.mp3` file
@@ -299,26 +421,13 @@ fn apply_mp4_tags(
     if !request.narrator.is_empty() {
         tag.set_composer(&request.narrator);
     }
-    if !request.series_title.is_empty() {
-        tag.set_tv_show_name(&request.series_title);
-    }
-    if !request.series_part.is_empty() {
-        if let Ok(disc) = request.series_part.trim().parse::<u16>() {
-            tag.set_disc_number(disc);
-        }
-    }
-    if !request.description.is_empty() {
-        tag.set_comment(&request.description);
-    }
     if !request.year.is_empty() {
         tag.set_year(&request.year);
     }
     if is_m4b {
         tag.set_media_type(MediaType::AudioBook);
     }
-    if request.clear_keyword_tags {
-        tag.remove_data_of(&KEYW_IDENT);
-    }
+    apply_mp4_extended_tags(&mut tag, request);
     if let Some(cover) = cover {
         let img = match cover {
             CoverImage::Jpeg(bytes) => Img::jpeg(bytes.clone()),
@@ -336,18 +445,22 @@ fn apply_mp3_tags(
     request: &Conversion,
     cover: Option<&CoverImage>,
 ) -> Result<(), String> {
-    let mut tagged = LoftyProbe::open(path)
-        .map_err(|error| format!("Could not open MP3 for tagging: {error}"))?
-        .guess_file_type()
-        .map_err(|error| format!("Could not detect MP3 format: {error}"))?
-        .read()
-        .map_err(|error| format!("Could not read MP3 tags: {error}"))?;
+    let mut file = File::open(path)
+        .map_err(|error| format!("Could not open MP3 for tagging: {error}"))?;
+    let mut mpeg = MpegFile::read_from(
+        &mut file,
+        ParseOptions::new()
+            .read_properties(false)
+            .parsing_mode(ParsingMode::Relaxed),
+    )
+    .map_err(|error| format!("Could not read MP3 tags: {error}"))?;
+    drop(file);
 
-    if tagged.tag(TagType::Id3v2).is_none() {
-        tagged.insert_tag(Tag::new(TagType::Id3v2));
+    if mpeg.id3v2().is_none() {
+        mpeg.set_id3v2(Id3v2Tag::default());
     }
-    let tag = tagged
-        .tag_mut(TagType::Id3v2)
+    let tag = mpeg
+        .id3v2_mut()
         .ok_or("Could not initialize ID3v2 tag.")?;
 
     if !request.title.is_empty() {
@@ -356,21 +469,21 @@ fn apply_mp3_tags(
     }
     if !request.author.is_empty() {
         tag.set_artist(request.author.clone());
-        tag.insert_text(ItemKey::AlbumArtist, request.author.clone());
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(std::borrow::Cow::Borrowed("TPE2")),
+            TextEncoding::UTF16,
+            request.author.clone(),
+        )));
     }
     if !request.genre.is_empty() {
         tag.set_genre(request.genre.clone());
     }
     if !request.narrator.is_empty() {
-        tag.insert_text(ItemKey::Composer, request.narrator.clone());
-    }
-    if !request.series_title.is_empty() {
-        tag.insert_text(ItemKey::ContentGroup, request.series_title.clone());
-    }
-    if !request.series_part.is_empty() {
-        if let Ok(disc) = request.series_part.trim().parse::<u32>() {
-            tag.set_disk(disc);
-        }
+        tag.insert(Frame::Text(TextInformationFrame::new(
+            FrameId::Valid(std::borrow::Cow::Borrowed("TCOM")),
+            TextEncoding::UTF16,
+            request.narrator.clone(),
+        )));
     }
     if !request.description.is_empty() {
         tag.set_comment(request.description.clone());
@@ -380,13 +493,14 @@ fn apply_mp3_tags(
             tag.set_year(year);
         }
     }
+    apply_id3_extended_frames(tag, request);
     if let Some(cover) = cover {
         tag.remove_picture_type(PictureType::CoverFront);
         let (mime, bytes) = match cover {
             CoverImage::Jpeg(bytes) => (MimeType::Jpeg, bytes.clone()),
             CoverImage::Png(bytes) => (MimeType::Png, bytes.clone()),
         };
-        tag.push_picture(Picture::new_unchecked(
+        tag.insert_picture(Picture::new_unchecked(
             PictureType::CoverFront,
             Some(mime),
             None,
@@ -395,15 +509,18 @@ fn apply_mp3_tags(
     }
 
     if request.clear_genre && request.genre.is_empty() {
-        for kind in [TagType::Id3v2, TagType::Id3v1, TagType::Ape] {
-            if let Some(tag) = tagged.tag_mut(kind) {
-                tag.remove_key(&ItemKey::Genre);
-            }
+        if let Some(id3v2) = mpeg.id3v2_mut() {
+            id3v2.remove_genre();
+        }
+        if let Some(id3v1) = mpeg.id3v1_mut() {
+            id3v1.remove_genre();
+        }
+        if let Some(ape) = mpeg.ape_mut() {
+            ape.remove_genre();
         }
     }
 
-    tagged
-        .save_to_path(path, WriteOptions::new().use_id3v23(true))
+    mpeg.save_to_path(path, WriteOptions::new().use_id3v23(true))
         .map_err(|error| format!("Could not write MP3 tags: {error}"))
 }
 

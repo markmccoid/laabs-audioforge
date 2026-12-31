@@ -51,6 +51,7 @@ function openCoverPicker(book, staged, incoming) {
       <section class="art-preview">
         <div class="art-frame"><img alt="Cover preview" hidden><span>${icon("book")}</span></div>
         <strong>Current cover</strong>
+        <div class="art-dims"></div>
         <button class="art-restore">Restore original</button>
       </section>
     </div>
@@ -68,7 +69,8 @@ function openCoverPicker(book, staged, incoming) {
     img = find(".art-frame img"),
     cancel = find(".art-cancel");
   let path = original,
-    image = staged?.image ?? customArt.get(book) ?? thumbnails.get(book);
+    image = staged?.image ?? customArt.get(book) ?? thumbnails.get(book),
+    dims = staged ? staged.dims ?? null : coverDimensions(book) ?? null;
   let searchId = 0,
     pickId = 0,
     saving = false;
@@ -83,6 +85,7 @@ function openCoverPicker(book, staged, incoming) {
     else img.removeAttribute("src");
     find(".art-frame span").hidden = !!image;
     find(".art-preview strong").textContent = label;
+    find(".art-dims").innerHTML = formatCoverDimensions(dims);
     restore.hidden = !path;
     apply.disabled = path === original;
   }
@@ -100,7 +103,11 @@ function openCoverPicker(book, staged, incoming) {
       const preview = await invoke("preview_cover", { path: next });
       if (!active() || id !== pickId) return;
       path = next;
-      image = preview;
+      image = typeof preview === "string" ? preview : preview.image;
+      dims =
+        preview && typeof preview === "object" && preview.width && preview.height
+          ? { width: preview.width, height: preview.height }
+          : null;
       grid
         .querySelector("[aria-pressed=true]")
         ?.setAttribute("aria-pressed", "false");
@@ -141,7 +148,7 @@ function openCoverPicker(book, staged, incoming) {
         const thumb = document.createElement("img");
         thumb.alt = item.title;
         thumb.referrerPolicy = "no-referrer";
-        thumb.src = item.url.replace("600x600bb", "200x200bb");
+        thumb.src = item.url.replace("3000x3000bb", "200x200bb");
         const caption = document.createElement("span");
         caption.textContent = item.author || item.title;
         tile.append(thumb, caption);
@@ -158,6 +165,7 @@ function openCoverPicker(book, staged, incoming) {
     ++pickId;
     path = "";
     image = thumbnails.get(book);
+    dims = coverDims.get(book) ?? null;
     grid
       .querySelector("[aria-pressed=true]")
       ?.setAttribute("aria-pressed", "false");
@@ -201,15 +209,20 @@ function openCoverPicker(book, staged, incoming) {
     saving = true;
     covers.inert = true;
     try {
-      if (staged) staged.apply(path, image);
+      if (staged) staged.apply(path, image, dims);
       else {
         if (book.id !== -1 && activeId)
           await saveLibrary(
             books.map((b) => (b === book ? { ...b, coverPath: path } : b)),
           );
         book.coverPath = path;
-        if (path) customArt.set(book, image);
-        else customArt.delete(book);
+        if (path) {
+          customArt.set(book, image);
+          customArtDims.set(book, dims);
+        } else {
+          customArt.delete(book);
+          customArtDims.delete(book);
+        }
         if (inspected.has(book)) readErrors.delete(book);
         render();
       }

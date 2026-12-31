@@ -545,8 +545,11 @@ fn writes_series_description_fast_mode_and_marker() {
         let mut job = request(&[&source], &output, &[]);
         job.narrator = "Narrator Name".into();
         job.series_title = "The Saga".into();
-        job.series_part = "2".into();
+        job.series_part = "2.5".into();
         job.description = "A thrilling second volume.".into();
+        job.publisher = "Fieldguide Audio".into();
+        job.asin = "B00TEST123".into();
+        job.isbn = "9780123456789".into();
         job.fast_mode = true;
         convert(job, &AtomicBool::new(false), |_| {}).unwrap();
 
@@ -558,7 +561,42 @@ fn writes_series_description_fast_mode_and_marker() {
             tags[series_tag] == "The Saga" || tags["grouping"] == "The Saga",
             "expected series tag in {tags}"
         );
-        assert!(tags["disc"].as_str().is_some_and(|d| d.starts_with('2')));
+        assert!(tags["disc"].is_null(), "disc should not be set for series_part: {tags}");
+
+        if ext == "m4b" {
+            let mp4 = mp4ameta::Tag::read_from_path(&output).unwrap();
+            assert_eq!(mp4.strings_of(&tags::SERIES_IDENT).next(), Some("The Saga"));
+            assert_eq!(mp4.strings_of(&tags::SERIES_PART_IDENT).next(), Some("2.5"));
+            assert_eq!(mp4.strings_of(&tags::PUBLISHER_IDENT).next(), Some("Fieldguide Audio"));
+            assert_eq!(mp4.strings_of(&tags::ASIN_IDENT).next(), Some("B00TEST123"));
+            assert_eq!(mp4.strings_of(&tags::ISBN_IDENT).next(), Some("9780123456789"));
+            assert_eq!(
+                mp4.strings_of(&mp4ameta::Fourcc(*b"desc")).next(),
+                Some("A thrilling second volume.")
+            );
+            assert_eq!(
+                mp4.strings_of(&mp4ameta::Fourcc(*b"ldes")).next(),
+                Some("A thrilling second volume.")
+            );
+        } else {
+            assert_eq!(tags["SERIES"], "The Saga");
+            assert_eq!(tags["SERIES-PART"], "2.5");
+            assert_eq!(tags["publisher"], "Fieldguide Audio");
+            assert_eq!(tags["ASIN"], "B00TEST123");
+            assert_eq!(tags["ISBN"], "9780123456789");
+        }
+
+        let probed = tauri::async_runtime::block_on(crate::metadata::inspect_book(vec![
+            output.to_string_lossy().into_owned(),
+        ]))
+        .unwrap();
+        let json = serde_json::to_value(probed).unwrap();
+        assert_eq!(json["seriesTitle"], "The Saga");
+        assert_eq!(json["seriesPart"], "2.5");
+        assert_eq!(json["description"], "A thrilling second volume.");
+        assert_eq!(json["publisher"], "Fieldguide Audio");
+        assert_eq!(json["asin"], "B00TEST123");
+        assert_eq!(json["isbn"], "9780123456789");
     }
 
     // Single loose file writes <stem>.laab.json beside the source.
@@ -730,8 +768,11 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     m4b_job.author = "Updated Author".into();
     m4b_job.narrator = "Voice Actor".into();
     m4b_job.series_title = "Chronicles".into();
-    m4b_job.series_part = "3".into();
+    m4b_job.series_part = "3.5".into();
     m4b_job.description = "Updated blurb".into();
+    m4b_job.publisher = "Test Press".into();
+    m4b_job.asin = "B00UPD1234".into();
+    m4b_job.isbn = "9781111111111".into();
     m4b_job.genre.clear();
     m4b_job.clear_genre = true;
     m4b_job.clear_keyword_tags = true;
@@ -745,8 +786,15 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     assert_eq!(tags_json["composer"], "Voice Actor");
     assert_eq!(tags_json["show"], "Chronicles");
     assert_eq!(tags_json["comment"], "Updated blurb");
+    assert!(tags_json["disc"].is_null());
     assert!(tags_json["keywords"].is_null());
     assert!(tags_json["genre"].is_null());
+    let mp4 = mp4ameta::Tag::read_from_path(&m4b).unwrap();
+    assert_eq!(mp4.strings_of(&tags::SERIES_IDENT).next(), Some("Chronicles"));
+    assert_eq!(mp4.strings_of(&tags::SERIES_PART_IDENT).next(), Some("3.5"));
+    assert_eq!(mp4.strings_of(&tags::PUBLISHER_IDENT).next(), Some("Test Press"));
+    assert_eq!(mp4.strings_of(&tags::ASIN_IDENT).next(), Some("B00UPD1234"));
+    assert_eq!(mp4.strings_of(&tags::ISBN_IDENT).next(), Some("9781111111111"));
     assert!(directory.path().join("With cover.laab.json").is_file());
 
     // Also test single-file MP3 update-in-place via lofty.
@@ -771,5 +819,58 @@ fn native_update_in_place_updates_m4b_and_mp3_and_clears_keywords() {
     assert_eq!(mp3_media["format"]["tags"]["composer"], "MP3 Reader");
     assert!(mp3_media["format"]["tags"]["genre"].is_null());
     assert!(directory.path().join("Voice.laab.json").is_file());
+    assert_no_workspace(directory.path());
+}
+
+
+#[test]
+fn balanced_and_turbo_recover_from_corrupt_mp3_frame() {
+    let directory = tempfile::tempdir().unwrap();
+    let damaged = directory.path().join("Damaged.mp3");
+    ffmpeg_sample(
+        &damaged,
+        "sine=frequency=440:duration=2:sample_rate=44100",
+        &["-c:a", "libmp3lame", "-b:a", "64k", "-ac", "1"],
+    );
+
+    // Overwrite a single frame in the middle of the MP3 so mp3float hits "Header missing".
+    let mut bytes = fs::read(&damaged).unwrap();
+    let mid = bytes.len() / 2;
+    let frame_start = bytes[mid..]
+        .windows(2)
+        .position(|w| w[0] == 0xFF && (w[1] & 0xE0) == 0xE0)
+        .map(|offset| mid + offset)
+        .expect("expected an MP3 frame sync word");
+    for byte in &mut bytes[frame_start..frame_start + 32] {
+        *byte = 0x00;
+    }
+    fs::write(&damaged, &bytes).unwrap();
+
+    // Confirm the fixture reproduces the strict -xerror decoder failure.
+    let strict_status = process::command("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(&damaged)
+        .args(["-f", "null", "-"])
+        .status()
+        .unwrap();
+    assert!(
+        !strict_status.success(),
+        "fixture should trigger an mp3float decoder error under -xerror"
+    );
+
+    for strategy in [Strategy::Balanced, Strategy::Turbo] {
+        let output = directory.path().join(format!("Recovered-{strategy:?}.m4b"));
+        let mut job = request(&[&damaged], &output, &[]);
+        job.strategy = strategy;
+        job.write_marker = false;
+        convert(job, &AtomicBool::new(false), |_| {}).unwrap();
+
+        let media = inspect(&output);
+        let duration = chapter_time(&media["format"], "duration");
+        assert!(
+            (duration - 2.0).abs() < 0.25,
+            "{strategy:?} recovered duration={duration}"
+        );
+    }
     assert_no_workspace(directory.path());
 }

@@ -10,7 +10,7 @@ function appContext() {
     window: {},
     document: { addEventListener: noop, querySelector: () => ({ addEventListener: noop }) },
   });
-  for (const file of ["naming.js", "conversion-criteria.js", "app.js"])
+  for (const file of ["naming.js", "conversion-criteria.js", "app.js", "folders.js", "audiobookshelf.js"])
     vm.runInContext(readFileSync(join(__dirname, "../src", file), "utf8"), context, { filename: file });
   return context;
 }
@@ -72,4 +72,52 @@ test("banner correctly identifies missing and source-relative output directories
   assert.match(missing, /Use book metadata/);
   assert.match(beside, /Beside each source book/);
   assert.match(inPlace, /Original source files/);
+});
+
+test("bookshelf counts include only eligible books with confirmed missing outputs, independent of history, criteria and filters", () => {
+  const context = appContext();
+  const [before, after, sidebar, zero] = vm.runInContext(`
+    activeId = "library";
+    view = "library";
+    library = { destination: "D:/ABS", conversionCriteria: CONVERSION_CRITERIA[1] };
+    groups = [{ name: "Science" }, { name: "History" }, { name: "Disabled", disabled: true }, { name: "Empty" }];
+    const book = (id, title, group, extra = {}) => ({
+      id, title, group, on: true, over: {}, author: "Author",
+      files: ["D:/Source/" + title + ".mp3"], source: "D:/Source/" + title, ...extra,
+    });
+    books = [
+      book(0, "Previously converted", "Science", { history: { author: "Author" } }),
+      book(1, "Missing", "Science"),
+      book(2, "Existing", "Science"),
+      book(3, "Unchecked", "Science"),
+      book(4, "Unavailable", "Science"),
+      book(5, "Hidden", "Science", { hidden: true }),
+      book(6, "Excluded", "Science", { on: false }),
+      book(7, "Already on ABS", "Science"),
+      book(8, "Other", "History"),
+      book(9, "Not assigned", "Unassigned"),
+      book(10, "Disabled shelf", "Disabled"),
+      book(11, "Unconfigured", "Science", { over: { mode: "Update in place" } }),
+    ];
+    setAudiobookshelfIndex({ matches: [{ source: audiobookshelfSource(books[7]), path: "D:/ABS/Author/Already on ABS", relative: "Author/Already on ABS", template: "{author}/{title}" }] });
+    for (const b of books.filter(b => b.id !== 3))
+      for (const path of outputCandidates(b)) checkedOutputs.add(pathKey(path));
+    existing.add(pathKey(output(books[2])));
+    unavailableOutputs.add(pathKey(output(books[4])));
+    group = "Science";
+    filter = "Hidden";
+    query = "nothing matches";
+    const before = bookshelfMissingCounts();
+    globalThis.queueCounts = () => "";
+    const sidebar = navigation(before);
+    existing.add(pathKey(output(books[0])));
+    existing.add(pathKey(output(books[1])));
+    const after = bookshelfMissingCounts();
+    [Object.fromEntries(before), Object.fromEntries(after), sidebar, missingCountLabel(after, "Science")];
+  `, context);
+  assert.deepEqual({ ...before }, { Science: 2, "All books": 4, History: 1, Unassigned: 1 });
+  assert.deepEqual({ ...after }, { "All books": 2, History: 1, Unassigned: 1 });
+  assert.match(sidebar, /Science<span[^>]*> \(2\)<\/span>/);
+  assert.match(sidebar, /Empty<span[^>]*><\/span>/);
+  assert.equal(zero, "");
 });

@@ -28,6 +28,7 @@ const originalArtworkKey = (book) => JSON.stringify([
 ]);
 const thumbnails = artworkCache(originalArtworkKey, 256);
 const coverSources = artworkCache(originalArtworkKey, 2048);
+const coverDims = artworkCache(originalArtworkKey, 2048);
 const coverReads = new WeakMap();
 let activeCoverReads = 0;
 const inspections = new WeakMap();
@@ -127,10 +128,16 @@ function scheduleCoverRead(book) {
 
 async function readBookCover(book, path, needsOriginal, needsCustom, isCurrent) {
   if (needsCustom) {
-    const image = await readArtwork("preview_cover", { path });
+    const result = await readArtwork("preview_cover", { path });
     if (!isCurrent()) return;
+    const image = typeof result === "string" ? result : result?.image ?? null;
+    const dims =
+      result && typeof result === "object" && result.width && result.height
+        ? { width: result.width, height: result.height }
+        : null;
     if (book.coverPath === path) {
       customArt.set(book, image);
+      customArtDims.set(book, dims);
       updateDisplayedCover(book);
     }
   }
@@ -140,6 +147,12 @@ async function readBookCover(book, path, needsOriginal, needsCustom, isCurrent) 
   const artwork = await readArtwork("read_book_cover", { files });
   if (!isCurrent()) return;
   coverSources.set(book, artwork?.source ?? null);
+  coverDims.set(
+    book,
+    artwork?.width && artwork?.height
+      ? { width: artwork.width, height: artwork.height }
+      : null,
+  );
   if (artwork) thumbnails.set(book, artwork.image);
   if (view === "book" && current() === book && book.tags && artwork) render();
   else updateDisplayedCover(book);
@@ -156,8 +169,21 @@ async function readArtwork(command, args) {
 function invalidateArtwork(book) {
   coverReads.delete(book);
   coverSources.delete(book);
+  coverDims.delete(book);
   thumbnails.delete(book);
   customArt.delete(book);
+  customArtDims.delete(book);
+}
+
+function coverDimensions(book) {
+  return book.coverPath ? customArtDims.get(book) : coverDims.get(book);
+}
+
+function formatCoverDimensions(dims) {
+  if (!dims?.width || !dims?.height) return "";
+  const text = `${dims.width} × ${dims.height} px`;
+  const lowRes = Math.min(dims.width, dims.height) < 1000;
+  return `<span class="cover-dims">${escapeText(text)}${lowRes ? ' <span class="cover-low-res" title="Covers under 1000 px may look blurry in audiobook players">Low res</span>' : ""}</span>`;
 }
 
 function updateDisplayedCover(book) {
@@ -200,16 +226,31 @@ async function inspectSource(book) {
 
 function showDetails(book) {
   const tags = book.tags;
+  const seriesTitle = book.seriesTitle ?? tags?.seriesTitle ?? "";
+  const seriesPart = book.seriesPart ?? tags?.seriesPart ?? "";
+  const publisher = book.publisher ?? tags?.publisher ?? "";
+  const asin = book.asin ?? tags?.asin ?? "";
+  const isbn = book.isbn ?? tags?.isbn ?? "";
+  const description = book.description ?? tags?.description ?? "";
+  const identifiers = [
+    asin ? `ASIN ${asin}` : "",
+    isbn ? `ISBN ${isbn}` : "",
+  ].filter(Boolean);
   const metadata = [
-    book.seriesTitle || book.seriesPart
-      ? "<p class=\"book-metadata\"><small>SERIES</small>" +
+    seriesTitle || seriesPart
+      ? '<p class="book-metadata"><small>SERIES</small>' +
         escapeText(
-          [book.seriesTitle, book.seriesPart].filter(Boolean).join(" · "),
+          [seriesTitle, seriesPart ? `#${seriesPart}` : ""].filter(Boolean).join(" "),
         ) +
         "</p>"
       : "",
-    book.description
-      ? "<p class=\"book-description\">" + escapeText(book.description) + "</p>"
+    publisher || identifiers.length
+      ? '<p class="book-metadata"><small>EDITION</small>' +
+        escapeText([publisher, ...identifiers].filter(Boolean).join(" · ")) +
+        "</p>"
+      : "",
+    description
+      ? '<p class="book-description">' + escapeText(description) + "</p>"
       : "",
   ].join("");
   if (readErrors.has(book))
@@ -320,6 +361,7 @@ async function prepareReview(session) {
 }
 
 const customArt = artworkCache((book) => pathKey(book.coverPath || ""), 256);
+const customArtDims = artworkCache((book) => pathKey(book.coverPath || ""), 256);
 
 function bookFileLabel(book) {
   const files = book.companions || [];
@@ -346,29 +388,37 @@ function bindBookArt(form, book) {
   const image = form.querySelector(".cover-field img");
   const choose = form.querySelector(".replace-art");
   const restore = form.querySelector(".restore-art");
-  function preview(path, src) {
+  function preview(path, src, dims = null) {
     input.value = path;
     restore.hidden = !path;
     image.hidden = !src;
     if (src) image.src = src;
     else image.removeAttribute("src");
     const label = form.querySelector(".cover-name");
-    label.textContent = path
+    const baseText = path
       ? basename(path)
       : coverSources.get(book)
         ? "Original artwork"
         : "No original artwork";
+    label.innerHTML =
+      escapeText(baseText) + (dims ? " " + formatCoverDimensions(dims) : "");
     label.title = path;
+    form.dataset.coverDims = dims ? JSON.stringify(dims) : "";
   }
-  preview(input.value, customArt.get(book) || thumbnails.get(book));
+  preview(
+    input.value,
+    customArt.get(book) || thumbnails.get(book),
+    coverDimensions(book),
+  );
   restore.onclick = () => {
     showFormError("");
-    preview("", thumbnails.get(book));
+    preview("", thumbnails.get(book), coverDims.get(book));
   };
   choose.onclick = () =>
     openCoverPicker(book, {
       path: input.value,
       image: image.hidden ? "" : image.src,
+      dims: form.dataset.coverDims ? JSON.parse(form.dataset.coverDims) : null,
       query: [
         form.elements.title.value,
         form.elements.author.value.trim(),
@@ -383,8 +433,15 @@ function applyBookArt(form, book, data) {
   if (book.companions?.length) book.copyFiles = Boolean(data.copyFiles);
   if ((book.coverPath || "") === data.coverPath) return;
   book.coverPath = data.coverPath;
-  if (book.coverPath)
+  if (book.coverPath) {
     customArt.set(book, form.querySelector(".cover-field img").src);
-  else customArt.delete(book);
+    customArtDims.set(
+      book,
+      form.dataset.coverDims ? JSON.parse(form.dataset.coverDims) : null,
+    );
+  } else {
+    customArt.delete(book);
+    customArtDims.delete(book);
+  }
   if (inspected.has(book)) readErrors.delete(book);
 }

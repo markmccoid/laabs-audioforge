@@ -337,7 +337,6 @@ fn encode_one_chunk(
         "error",
         "-nostdin",
         "-y",
-        "-xerror",
         "-protocol_whitelist",
         "file,pipe",
     ]);

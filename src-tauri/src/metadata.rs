@@ -2,6 +2,7 @@ use crate::engine::chapters::{self, EmbeddedChapter, SourceChapter};
 use crate::engine::process::command;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lofty::{config::ParseOptions, file::TaggedFileExt, probe::Probe as LoftyProbe};
+use mp4ameta::{Fourcc, FreeformIdent, Tag as Mp4Tag};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -16,15 +17,32 @@ pub struct BookMetadata {
     genre: String,
     narrator: String,
     year: String,
+    series_title: String,
+    series_part: String,
+    description: String,
+    publisher: String,
+    asin: String,
+    isbn: String,
     duration: f64,
     chapter_count: usize,
     audio_files: Vec<AudioFileDetails>,
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BookCover {
     image: String,
     source: &'static str,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverPreview {
+    image: String,
+    width: Option<u32>,
+    height: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,6 +133,29 @@ fn inspect(files: &[String]) -> Result<BookMetadata, String> {
             ],
         );
         fill_tag(&mut metadata.year, &tags, &["year", "date"]);
+        fill_tag(
+            &mut metadata.series_title,
+            &tags,
+            &["series", "show", "grouping", "contentgroup", "tit1"],
+        );
+        fill_tag(
+            &mut metadata.series_part,
+            &tags,
+            &["series-part", "series_part", "seriespart"],
+        );
+        fill_tag(
+            &mut metadata.description,
+            &tags,
+            &["synopsis", "ldes", "description", "desc", "comment"],
+        );
+        fill_tag(&mut metadata.publisher, &tags, &["publisher", "tpub"]);
+        fill_tag(
+            &mut metadata.asin,
+            &tags,
+            &["asin", "audible_asin", "com.audible.asin"],
+        );
+        fill_tag(&mut metadata.isbn, &tags, &["isbn"]);
+        fill_mp4_extended_tags(&path, &mut metadata);
         let duration = [
             audio.info.duration.as_deref(),
             probe.format.duration.as_deref(),
@@ -185,6 +226,86 @@ fn fill_tag(target: &mut String, tags: &[&BTreeMap<String, String>], names: &[&s
     }
 }
 
+fn fill_mp4_extended_tags(path: &Path, metadata: &mut BookMetadata) {
+    let is_mp4 = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "m4b" | "m4a" | "mp4"));
+    if !is_mp4 {
+        return;
+    }
+    let needs_any = metadata.series_title.is_empty()
+        || metadata.series_part.is_empty()
+        || metadata.description.is_empty()
+        || metadata.publisher.is_empty()
+        || metadata.asin.is_empty()
+        || metadata.isbn.is_empty();
+    if !needs_any {
+        return;
+    }
+    let Ok(tag) = Mp4Tag::read_from_path(path) else {
+        return;
+    };
+    let read_freeform = |idents: &[FreeformIdent<'static>]| -> Option<String> {
+        idents.iter().find_map(|ident| {
+            tag.strings_of(ident)
+                .map(str::trim)
+                .find(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+        })
+    };
+    if metadata.series_title.is_empty() {
+        if let Some(value) =
+            read_freeform(&[FreeformIdent::new("com.apple.iTunes", "series")])
+        {
+            metadata.series_title = value;
+        }
+    }
+    if metadata.series_part.is_empty() {
+        if let Some(value) =
+            read_freeform(&[FreeformIdent::new("com.apple.iTunes", "series-part")])
+        {
+            metadata.series_part = value;
+        }
+    }
+    if metadata.description.is_empty() {
+        for ident in [Fourcc(*b"ldes"), Fourcc(*b"desc")] {
+            if let Some(value) = tag
+                .strings_of(&ident)
+                .map(str::trim)
+                .find(|value| !value.is_empty())
+            {
+                metadata.description = value.to_owned();
+                break;
+            }
+        }
+    }
+    if metadata.publisher.is_empty() {
+        if let Some(value) =
+            read_freeform(&[FreeformIdent::new("com.apple.iTunes", "publisher")])
+        {
+            metadata.publisher = value;
+        }
+    }
+    if metadata.asin.is_empty() {
+        if let Some(value) = read_freeform(&[
+            FreeformIdent::new("com.audible", "asin"),
+            FreeformIdent::new("com.apple.iTunes", "ASIN"),
+            FreeformIdent::new("com.apple.iTunes", "AUDIBLE_ASIN"),
+        ]) {
+            metadata.asin = value;
+        }
+    }
+    if metadata.isbn.is_empty() {
+        if let Some(value) = read_freeform(&[
+            FreeformIdent::new("com.apple.iTunes", "ISBN"),
+            FreeformIdent::new("com.apple.iTunes", "isbn"),
+        ]) {
+            metadata.isbn = value;
+        }
+    }
+}
+
 fn probe(path: &Path) -> Result<Probe, String> {
     let output = command("ffprobe")
         .args([
@@ -230,23 +351,28 @@ fn read_cover(files: &[String]) -> Option<BookCover> {
         let Ok(path) = std::path::absolute(file) else {
             continue;
         };
-        if let Some(image) = embedded_cover(&path) {
+        if let Some((image, dims)) = embedded_cover(&path) {
             return Some(BookCover {
                 image,
                 source: "embedded",
+                width: dims.map(|(w, _)| w),
+                height: dims.map(|(_, h)| h),
             });
         }
     }
-    sidecar_candidates(files)
-        .iter()
-        .find_map(|path| thumbnail(path, "0:v:0"))
-        .map(|image| BookCover {
+    sidecar_candidates(files).iter().find_map(|path| {
+        let image = thumbnail(path, "0:v:0")?;
+        let dims = image_dimensions_from_file(path);
+        Some(BookCover {
             image,
             source: "folder",
+            width: dims.map(|(w, _)| w),
+            height: dims.map(|(_, h)| h),
         })
+    })
 }
 
-fn embedded_cover(path: &Path) -> Option<String> {
+fn embedded_cover(path: &Path) -> Option<(String, Option<(u32, u32)>)> {
     // Read only tags. Small JPEG and PNG covers can go straight to the webview.
     let tagged = LoftyProbe::open(path)
         .and_then(|probe| Ok(probe.guess_file_type()?))
@@ -259,6 +385,7 @@ fn embedded_cover(path: &Path) -> Option<String> {
         let mut pictures = tagged.tags().iter().flat_map(|tag| tag.pictures());
         let picture = pictures.next()?;
         let bytes = picture.data();
+        let dims = image_dimensions(bytes);
         if bytes.len() <= 256 * 1024 {
             let mime = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
                 Some("image/jpeg")
@@ -268,14 +395,15 @@ fn embedded_cover(path: &Path) -> Option<String> {
                 None
             };
             if let Some(mime) = mime {
-                return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+                return Some((format!("data:{mime};base64,{}", STANDARD.encode(bytes)), dims));
             }
         }
+        return ffmpeg_embedded_cover(path).map(|(img, probe_dims)| (img, dims.or(probe_dims)));
     }
     ffmpeg_embedded_cover(path)
 }
 
-fn ffmpeg_embedded_cover(path: &Path) -> Option<String> {
+fn ffmpeg_embedded_cover(path: &Path) -> Option<(String, Option<(u32, u32)>)> {
     #[derive(Deserialize)]
     struct CoverStreams {
         streams: Vec<CoverStream>,
@@ -284,6 +412,8 @@ fn ffmpeg_embedded_cover(path: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct CoverStream {
         index: u32,
+        width: Option<u32>,
+        height: Option<u32>,
         disposition: CoverDisposition,
     }
 
@@ -299,7 +429,7 @@ fn ffmpeg_embedded_cover(path: &Path) -> Option<String> {
             "-select_streams",
             "v",
             "-show_entries",
-            "stream=index:stream_disposition=attached_pic",
+            "stream=index,width,height:stream_disposition=attached_pic",
             "-of",
             "json",
             "-protocol_whitelist",
@@ -314,11 +444,15 @@ fn ffmpeg_embedded_cover(path: &Path) -> Option<String> {
         .streams
         .iter()
         .filter(|stream| stream.disposition.attached_pic == 1)
-        .find_map(|stream| thumbnail(path, &format!("0:{}", stream.index)))
+        .find_map(|stream| {
+            let image = thumbnail(path, &format!("0:{}", stream.index))?;
+            let dims = stream.width.zip(stream.height).filter(|&(w, h)| w > 0 && h > 0);
+            Some((image, dims))
+        })
 }
 
 #[tauri::command]
-pub async fn preview_cover(path: String) -> Result<String, String> {
+pub async fn preview_cover(path: String) -> Result<CoverPreview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let image = Path::new(&path);
         let supported = image.extension().is_some_and(|ext| {
@@ -329,11 +463,94 @@ pub async fn preview_cover(path: String) -> Result<String, String> {
         if !supported || !image.is_absolute() || !image.is_file() {
             return Err("Choose an available JPEG, PNG or WebP cover.".to_owned());
         }
-        thumbnail(image, "0:v:0")
-            .ok_or_else(|| "Unable to read this image. Choose a different cover.".to_owned())
+        let dims = image_dimensions_from_file(image);
+        let data_uri = thumbnail(image, "0:v:0")
+            .ok_or_else(|| "Unable to read this image. Choose a different cover.".to_owned())?;
+        Ok(CoverPreview {
+            image: data_uri,
+            width: dims.map(|(w, _)| w),
+            height: dims.map(|(_, h)| h),
+        })
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn image_dimensions_from_file(path: &Path) -> Option<(u32, u32)> {
+    let bytes = fs::read(path).ok()?;
+    image_dimensions(&bytes)
+}
+
+/// Fast header-only dimension parser for PNG, JPEG, and WebP images.
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if bytes.len() >= 4 && bytes.starts_with(&[0xFF, 0xD8]) {
+        let mut i = 2;
+        while i + 4 <= bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if matches!(marker, 0x01 | 0xD0..=0xD8) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            if len < 2 || i + len > bytes.len() {
+                break;
+            }
+            if matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            ) && len >= 7
+            {
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            i += len;
+        }
+        return None;
+    }
+    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" => {
+                let w = 1 + (u32::from(bytes[24]) | (u32::from(bytes[25]) << 8) | (u32::from(bytes[26]) << 16));
+                let h = 1 + (u32::from(bytes[27]) | (u32::from(bytes[28]) << 8) | (u32::from(bytes[29]) << 16));
+                return Some((w, h));
+            }
+            b"VP8 " if bytes[23..26] == [0x9D, 0x01, 0x2A] => {
+                let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
+                let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            b"VP8L" if bytes[20] == 0x2F => {
+                let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
+                let w = (bits & 0x3FFF) + 1;
+                let h = ((bits >> 14) & 0x3FFF) + 1;
+                return Some((w, h));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn thumbnail(path: &Path, stream: &str) -> Option<String> {
@@ -452,6 +669,24 @@ fn sidecar_candidates(files: &[String]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_png_and_jpeg_dimensions() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&1400u32.to_be_bytes());
+        png.extend_from_slice(&1400u32.to_be_bytes());
+        assert_eq!(image_dimensions(&png), Some((1400, 1400)));
+
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x03, 0x20, 0x02, 0x58, 0x03, 0x01, 0x11,
+            0x00, 0xFF, 0xD9,
+        ];
+        assert_eq!(image_dimensions(&jpeg), Some((600, 800)));
+        assert_eq!(image_dimensions(b"not an image"), None);
+    }
 
     #[test]
     fn reads_case_insensitive_tags_in_preference_order() {
