@@ -472,7 +472,12 @@ footer {
 .track:hover {
   background: var(--bg);
 }
-.studio,
+.studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 24px;
+  align-items: start;
+}
 [data-design="dispatch"] .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 268px;

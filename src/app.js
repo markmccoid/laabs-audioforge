@@ -446,80 +446,100 @@ function cover(b) {
   return `<canvas class="art" width="420" height="525" ${attr} aria-hidden="true"></canvas>`;
 }
 const coverCache = new Map();
+const BINDING_PALETTES = [
+  ["#1d4536", "#143127", "#d6b981", "#f6eed9"], // Fieldguide pine
+  ["#5c262a", "#3e171a", "#e1bf8a", "#f9efe0"], // Oxblood burgundy
+  ["#233b54", "#17283a", "#d9c292", "#f4f1e6"], // Slate navy
+  ["#594221", "#3d2c14", "#e3c78d", "#faf3e3"], // Aged ochre
+  ["#2e4742", "#1e312e", "#d4be8e", "#f3f2ea"], // Deep teal
+];
+
+function bookMonogram(title) {
+  const skip = new Set(["a", "an", "the", "of", "and", "in", "on", "to", "for"]);
+  const raw = String(title || "")
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const words = raw.filter((w) => !skip.has(w.toLowerCase()));
+  const pool = words.length ? words : raw;
+  if (!pool.length) return "AF";
+  if (pool.length === 1) return pool[0].slice(0, 2).toUpperCase();
+  return (pool[0][0] + pool[1][0]).toUpperCase();
+}
+
+function titlePalette(title) {
+  let hash = 0;
+  for (const ch of String(title || "")) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return BINDING_PALETTES[hash % BINDING_PALETTES.length];
+}
+
 function paint() {
   for (const canvas of document.querySelectorAll("canvas[data-book-cover]:not([data-painted])")) {
     canvas.dataset.painted = "";
     const id = Number(canvas.dataset.bookCover),
       b = displayedCoverBook(canvas);
-    const ctx = canvas.getContext("2d"),
-      p = colors[Math.abs(id) % colors.length];
-    let seed = Math.abs(id) + 2;
-    function rand() {
-      seed = (seed * 16807) % 2147483647;
-      return seed / 2147483647;
-    }
-    const key = JSON.stringify([id, b.title, settings(b).author]);
+    if (!b) continue;
+    const ctx = canvas.getContext("2d");
+    const author = settings(b).author || "";
+    const key = JSON.stringify([b.title, author]);
     if (coverCache.has(key)) {
       ctx.drawImage(coverCache.get(key), 0, 0);
       continue;
     }
-    const rect = (c, x, y, w, h) => {
-      ctx.fillStyle = c;
-      ctx.fillRect(x, y, w, h);
-    };
-    rect(p[3], 0, 0, 420, 525);
-    const sky = ctx.createLinearGradient(0, 110, 0, 430);
-    sky.addColorStop(0, p[3]);
-    sky.addColorStop(0.55, p[1]);
-    sky.addColorStop(1, p[0]);
-    rect(sky, 0, 90, 420, 360);
-    ctx.fillStyle = p[0];
-    ctx.beginPath();
-    ctx.arc(110 + rand() * 230, 271, 50 + rand() * 48, 0, 7);
-    ctx.fill();
-    for (let layer = 0; layer < 4; layer++) {
-      let y = 290 + layer * 49;
-      for (let x = 0; x < 420; x++) {
-        y += (rand() - 0.5) * 4;
-        const h =
-          y + Math.sin(x / 52 + layer * 2 + id) * 30 + Math.sin(x / 16) * 5;
-        rect(layer === 0 ? p[1] : layer === 1 ? p[2] : p[3], x, h, 1, 525 - h);
-        if (layer === 2 && rand() < 0.09 && id % 3 !== 2) {
-          const size = 15 + rand() * 95;
-          for (let j = 0; j < size; j++)
-            rect(p[3], x - j * 0.14, h - size + j, j * 0.28 + 1, 2);
-        }
-      }
-    }
-    if (id % 3 === 2) {
-      for (let i = 0; i < 24; i++) {
-        const x = rand() * 420,
-          y = 270 + rand() * 150;
-        rect(p[3], x, y, 28, 250);
-        for (let j = 0; j < 6; j++) rect(p[0], x + 6, y + 10 + j * 13, 3, 4);
-      }
-    }
-    for (let i = 0; i < 16000; i++)
-      rect(
-        rand() > 0.5 ? "#fff1" : "#0001",
-        rand() * 420,
-        rand() * 525,
-        1.5,
-        1.5,
-      );
-    ctx.strokeStyle = "#f4ddb289";
+    const [base, spine, gold, ink] = titlePalette(b.title);
+    const bg = ctx.createLinearGradient(0, 0, 420, 525);
+    bg.addColorStop(0, base);
+    bg.addColorStop(1, spine);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 420, 525);
+
+    // Book spine shadow and vertical groove
+    ctx.fillStyle = "rgba(0, 0, 0, 0.24)";
+    ctx.fillRect(0, 0, 34, 525);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.fillRect(34, 0, 2, 525);
+
+    // Double gold-foil editorial border
+    ctx.strokeStyle = gold;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(50, 26, 344, 473);
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(58, 34, 328, 457);
+    ctx.globalAlpha = 1;
+
+    // Centered monogram medallion
+    ctx.strokeStyle = gold;
+    ctx.globalAlpha = 0.55;
     ctx.lineWidth = 2;
-    ctx.strokeRect(15, 15, 390, 495);
+    ctx.beginPath();
+    ctx.arc(222, 200, 68, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
     ctx.textAlign = "center";
-    ctx.fillStyle = "#ffedca";
-    ctx.font = "bold 46px Georgia";
-    const words = b.title.split(" "),
-      cut = words.length > 1 ? Math.ceil(words.length / 2) : 1;
-    ctx.fillText(words.slice(0, cut).join(" "), 210, 84, 350);
-    ctx.fillText(words.slice(cut).join(" "), 210, 135, 350);
-    ctx.font = "bold 19px Segoe UI";
-    ctx.fillText(settings(b).author.toUpperCase(), 210, 480, 350);
-    if (coverCache.size >= 48)
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = gold;
+    ctx.font = "bold 56px Georgia, serif";
+    ctx.fillText(bookMonogram(b.title), 222, 202);
+
+    // Title & author
+    ctx.textBaseline = "alphabetic";
+    ctx.fillStyle = ink;
+    ctx.font = "bold 32px Georgia, serif";
+    const words = String(b.title || "Audiobook").split(/\s+/);
+    const cut = words.length > 2 ? Math.ceil(words.length / 2) : words.length;
+    ctx.fillText(words.slice(0, cut).join(" "), 222, 338, 310);
+    if (cut < words.length) {
+      ctx.fillText(words.slice(cut).join(" "), 222, 378, 310);
+    }
+    if (author) {
+      ctx.fillStyle = gold;
+      ctx.font = "600 17px 'Segoe UI', sans-serif";
+      ctx.fillText(author.toUpperCase(), 222, 462, 310);
+    }
+    if (coverCache.size >= 64)
       coverCache.delete(coverCache.keys().next().value);
     coverCache.set(key, canvas);
   }
@@ -600,6 +620,7 @@ function render() {
     (view === "library" ? libraryView(missingCounts) : views[view]()) +
     "</main>";
   paint();
+  if (view === "book") bindInspector(current());
   loadDisplayedBooks();
 }
 
@@ -836,6 +857,72 @@ function sourceFileSummary(files) {
   return Array.from(formats, ([format, total]) => count(total, format + " file")).join(", ");
 }
 
+function applyInspectorEdit(b, name, rawValue) {
+  if (!b) return false;
+  const val = String(rawValue ?? "").trim();
+  const inherited = settings({ ...b, over: {} });
+  if (name === "title") {
+    if (!val || val === b.title) return false;
+    b.title = val;
+    b.editedTitle = true;
+    return true;
+  }
+  if (name === "author" || name === "genre") {
+    b.over = b.over || {};
+    const prev = b.over[name];
+    if (val === (inherited[name] || "")) delete b.over[name];
+    else b.over[name] = val;
+    return b.over[name] !== prev;
+  }
+  if (
+    [
+      "narrator",
+      "year",
+      "seriesTitle",
+      "seriesPart",
+      "publisher",
+      "asin",
+      "isbn",
+      "description",
+    ].includes(name)
+  ) {
+    const prev = b[name];
+    if (val === (b.tags?.[name] || "")) delete b[name];
+    else b[name] = val;
+    return b[name] !== prev;
+  }
+  return false;
+}
+
+let inspectorSaveTimer = null;
+function bindInspector(b) {
+  const form = $("#inspectorForm");
+  if (!form || !b) return;
+  const commit = (input, immediate = false) => {
+    const changed = applyInspectorEdit(b, input.name, input.value);
+    if (!changed) return;
+    if (input.name === "title") {
+      const heading = $("main header h1");
+      if (heading) heading.textContent = b.title;
+    }
+    const finalPath = $("#finalPath");
+    if (finalPath && typeof finalPathPicker === "function") {
+      finalPath.innerHTML = finalPathPicker(b);
+    }
+    clearTimeout(inspectorSaveTimer);
+    if (activeId && b.id !== -1) {
+      if (immediate) saveLibrary();
+      else inspectorSaveTimer = setTimeout(() => saveLibrary(), 400);
+    }
+  };
+  form.addEventListener("input", (event) => {
+    if (event.target?.name) commit(event.target, false);
+  });
+  form.addEventListener("change", (event) => {
+    if (event.target?.name) commit(event.target, true);
+  });
+}
+
 function editor() {
   const b = current();
   const importActions =
@@ -866,10 +953,60 @@ function editor() {
   const outputLocation = convertedOutput
     ? `<div class="book-location"><small>OUTPUT LOCATION</small>${locationButton("openBookOutput", convertedOutput, convertedOutput, "Open converted output folder")}</div>`
     : "";
+  const coverDimsHtml =
+    typeof formatCoverDimensions === "function"
+      ? formatCoverDimensions(coverDimensions(b))
+      : "";
+  const val = (key) => escapeText(b[key] ?? b.tags?.[key] ?? "");
   return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master"><div class="editor-art">${cover(b)}${typeof formatCoverDimensions === "function" ? formatCoverDimensions(coverDimensions(b)) : ""}${button("cover:" + b.id, "Change cover", "edit")}</div><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${s.genre ? "<p>" + escapeText(s.genre) + "</p>" : ""}${showDetails(b)}${sourceLocation}<div class="actions">${button("lookup:" + b.id, "Search Online", "search")}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div></div>${historyPanel(b)}${companionList(b)}
+    <div class="studio"><section class="content"><div class="master master-compact"><div><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${showDetails(b)}${sourceLocation}<div class="actions">${button("lookup:" + b.id, "Search Online", "search")}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div></div>${historyPanel(b)}${companionList(b)}
     ${chapterOverview(b, selection.names)}</section>
-    <section class="inspector"><h2>Output</h2><div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}${outputLocation}${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</section></div>`;
+    <section class="inspector">
+      <div class="inspector-cover">
+        <div class="editor-art">${cover(b)}</div>
+        <div class="inspector-cover-meta">
+          <small>COVER ARTWORK</small>
+          ${coverDimsHtml || '<span class="cover-dims">Embedded / Folder</span>'}
+          ${button("cover:" + b.id, "Change cover", "edit")}
+        </div>
+      </div>
+      <form id="inspectorForm" class="inspector-form" autocomplete="off">
+        <div class="inspector-group">
+          <label>Title<input name="title" value="${escapeText(b.title)}"></label>
+          <div class="inspector-pair-eq">
+            <label>Author<input name="author" value="${escapeText(s.author)}"></label>
+            <label>Narrator<input name="narrator" value="${val("narrator")}"></label>
+          </div>
+        </div>
+        <div class="inspector-group">
+          <div class="inspector-pair">
+            <label>Series<input name="seriesTitle" value="${val("seriesTitle")}"></label>
+            <label>Part #<input name="seriesPart" value="${val("seriesPart")}"></label>
+          </div>
+          <div class="inspector-pair">
+            <label>Genre<input name="genre" value="${escapeText(s.genre)}"></label>
+            <label>Year<input name="year" value="${val("year")}"></label>
+          </div>
+          <label>Publisher<input name="publisher" value="${val("publisher")}"></label>
+          <div class="inspector-pair-eq">
+            <label>ASIN<input name="asin" value="${val("asin")}"></label>
+            <label>ISBN<input name="isbn" value="${val("isbn")}"></label>
+          </div>
+        </div>
+        <div class="inspector-group">
+          <label>Description<textarea name="description" rows="3">${val("description")}</textarea></label>
+        </div>
+      </form>
+      <details class="inspector-output" open>
+        <summary>Output</summary>
+        <div class="inspector-output-body">
+          <div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>
+          ${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}
+          ${outputLocation}
+          <div class="inspector-actions">${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</div>
+        </div>
+      </details>
+    </section></div>`;
 }
 
 function sourceRows() {
