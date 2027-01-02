@@ -1,6 +1,149 @@
+use reqwest::{Client, StatusCode, Url};
+use serde::{Deserialize, Serialize};
 use std::collections::{hash_map::Entry, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AbsLibrary {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub media_type: String,
+}
+
+#[derive(Deserialize)]
+struct AbsLibrariesResponse {
+    #[serde(default)]
+    libraries: Vec<AbsLibrary>,
+}
+
+fn normalize_server_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("Enter your Audiobookshelf server URL.".into());
+    }
+    let url = Url::parse(trimmed)
+        .map_err(|_| "Enter a valid Audiobookshelf URL such as http://192.168.1.10:13378.".to_owned())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("Audiobookshelf URL must start with http:// or https://.".into());
+    }
+    Ok(url)
+}
+
+fn validate_api_token(raw: &str) -> Result<&str, String> {
+    let token = raw.trim();
+    if token.is_empty() {
+        return Err("Enter your Audiobookshelf API token.".into());
+    }
+    if token.chars().any(|c| c.is_control()) {
+        return Err("Audiobookshelf API token contains invalid characters.".into());
+    }
+    Ok(token)
+}
+
+fn validate_library_id(raw: &str) -> Result<&str, String> {
+    let id = raw.trim();
+    if id.is_empty() {
+        return Err("Choose an Audiobookshelf library to scan.".into());
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Invalid Audiobookshelf library ID.".into());
+    }
+    Ok(id)
+}
+
+fn abs_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("LAABS-Audioforge/0.1")
+        .build()
+        .map_err(|error| format!("Could not initialize HTTP client: {error}"))
+}
+
+fn abs_http_error(status: StatusCode, server: &str) -> String {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            "Audiobookshelf rejected the API token. Check your token and permissions.".into()
+        }
+        StatusCode::NOT_FOUND => {
+            format!("Audiobookshelf endpoint was not found at {server}. Check the server URL and library.")
+        }
+        _ => format!("Audiobookshelf server returned HTTP {status}."),
+    }
+}
+
+#[tauri::command]
+pub async fn list_audiobookshelf_libraries(
+    server_url: String,
+    api_token: String,
+) -> Result<Vec<AbsLibrary>, String> {
+    let base = normalize_server_url(&server_url)?;
+    let token = validate_api_token(&api_token)?;
+    let endpoint = format!("{}/api/libraries", base.as_str().trim_end_matches('/'));
+    let client = abs_client()?;
+    let response = client
+        .get(&endpoint)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|error| format!("Could not reach Audiobookshelf at {}: {error}", base.as_str()))?;
+    if !response.status().is_success() {
+        return Err(abs_http_error(response.status(), base.as_str()));
+    }
+    let body = response
+        .text()
+        .await
+        .map_err(|error| format!("Could not read Audiobookshelf response: {error}"))?;
+    parse_libraries_response(&body)
+}
+
+fn parse_libraries_response(body: &str) -> Result<Vec<AbsLibrary>, String> {
+    let parsed: AbsLibrariesResponse = serde_json::from_str(body)
+        .map_err(|_| "Audiobookshelf returned an unexpected library list.".to_owned())?;
+    let books: Vec<AbsLibrary> = parsed
+        .libraries
+        .iter()
+        .filter(|lib| lib.media_type.is_empty() || lib.media_type.eq_ignore_ascii_case("book"))
+        .cloned()
+        .collect();
+    if books.is_empty() {
+        Ok(parsed.libraries)
+    } else {
+        Ok(books)
+    }
+}
+
+#[tauri::command]
+pub async fn scan_audiobookshelf_library(
+    server_url: String,
+    api_token: String,
+    library_id: String,
+) -> Result<(), String> {
+    let base = normalize_server_url(&server_url)?;
+    let token = validate_api_token(&api_token)?;
+    let id = validate_library_id(&library_id)?;
+    let endpoint = format!(
+        "{}/api/libraries/{id}/scan",
+        base.as_str().trim_end_matches('/')
+    );
+    let client = abs_client()?;
+    let response = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|error| format!("Could not reach Audiobookshelf at {}: {error}", base.as_str()))?;
+    if !response.status().is_success() {
+        return Err(abs_http_error(response.status(), base.as_str()));
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub async fn match_audiobookshelf_folders(
@@ -253,5 +396,45 @@ mod tests {
         titles.sort();
         assert_eq!(titles, vec![first, second]);
         assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn validates_abs_server_url_token_and_library_id() {
+        assert_eq!(
+            normalize_server_url(" http://192.168.1.50:13378/ ")
+                .unwrap()
+                .as_str(),
+            "http://192.168.1.50:13378/"
+        );
+        assert!(normalize_server_url("ftp://example.com").is_err());
+        assert!(normalize_server_url("").is_err());
+
+        assert_eq!(validate_api_token("  abs_token_123  ").unwrap(), "abs_token_123");
+        assert!(validate_api_token("").is_err());
+        assert!(validate_api_token("bad\ntoken").is_err());
+
+        assert_eq!(validate_library_id("lib_abc-123").unwrap(), "lib_abc-123");
+        assert!(validate_library_id("../admin").is_err());
+        assert!(validate_library_id("lib/123").is_err());
+        assert!(validate_library_id("").is_err());
+    }
+
+    #[test]
+    fn parses_abs_libraries_and_prefers_book_libraries() {
+        let body = r#"{
+            "libraries": [
+                {"id": "lib_books", "name": "Audiobooks", "mediaType": "book"},
+                {"id": "lib_pods", "name": "Podcasts", "mediaType": "podcast"}
+            ]
+        }"#;
+        let libs = parse_libraries_response(body).unwrap();
+        assert_eq!(
+            libs,
+            vec![AbsLibrary {
+                id: "lib_books".into(),
+                name: "Audiobooks".into(),
+                media_type: "book".into(),
+            }]
+        );
     }
 }

@@ -94,14 +94,20 @@ test("live inspector renders inline metadata fields and updates book overrides c
         applyInspectorEdit(book, "title", "Dune (Unabridged)");
         applyInspectorEdit(book, "seriesPart", "1.5");
         applyInspectorEdit(book, "publisher", "New Press");
+        applyInspectorEdit(book, "bookTags", "Space Opera, Desert");
         const updated = {
           title: book.title,
           editedTitle: book.editedTitle,
           seriesPart: book.seriesPart,
           publisher: book.publisher,
+          bookTags: book.bookTags,
         };
         applyInspectorEdit(book, "seriesPart", "1");
-        const reverted = { hasSeriesPartOverride: Object.hasOwn(book, "seriesPart") };
+        applyInspectorEdit(book, "bookTags", "");
+        const reverted = {
+          hasSeriesPartOverride: Object.hasOwn(book, "seriesPart"),
+          hasBookTagsOverride: Object.hasOwn(book, "bookTags"),
+        };
         return JSON.stringify({ html, updated, reverted });
       })()`,
       ctx,
@@ -110,6 +116,7 @@ test("live inspector renders inline metadata fields and updates book overrides c
   assert.match(html, /id="inspectorForm"/);
   assert.match(html, /name="seriesTitle" value="Dune Saga"/);
   assert.match(html, /name="seriesPart" value="1"/);
+  assert.match(html, /name="bookTags"/);
   assert.match(html, /name="publisher" value="Macmillan Audio"/);
   assert.match(html, /name="asin" value="B002V1OF70"/);
   assert.match(html, /name="isbn" value="9781427201430"/);
@@ -118,6 +125,10 @@ test("live inspector renders inline metadata fields and updates book overrides c
     editedTitle: true,
     seriesPart: "1.5",
     publisher: "New Press",
+    bookTags: "Space Opera, Desert",
   });
-  assert.deepEqual(reverted, { hasSeriesPartOverride: false });
+  assert.deepEqual(reverted, {
+    hasSeriesPartOverride: false,
+    hasBookTagsOverride: false,
+  });
 });

@@ -1,3 +1,4 @@
+pub(crate) mod abs_metadata;
 pub(crate) mod audio;
 pub(crate) mod balanced;
 pub(crate) mod chapters;
@@ -72,6 +73,10 @@ pub struct Conversion {
     #[serde(default)]
     pub isbn: String,
     #[serde(default)]
+    pub book_tags: Vec<String>,
+    #[serde(default)]
+    pub write_abs_metadata: bool,
+    #[serde(default)]
     pub clear_keyword_tags: bool,
     #[serde(default)]
     pub quality: String,
@@ -121,6 +126,8 @@ impl Default for Conversion {
             publisher: String::new(),
             asin: String::new(),
             isbn: String::new(),
+            book_tags: Vec::new(),
+            write_abs_metadata: false,
             clear_keyword_tags: false,
             quality: "Adaptive · Balanced".into(),
             audio_profile: None,
@@ -313,6 +320,9 @@ pub fn convert(
             })?;
         progress(35);
         tags::update_in_place(&request, &source, workspace.path(), cancel)?;
+        if request.write_abs_metadata {
+            abs_metadata::write_metadata_json(&source, &request)?;
+        }
         if request.write_marker {
             let source_folder = request.source_folder.as_deref().map(Path::new);
             let _ = markers::write_conversion_marker(
@@ -592,6 +602,10 @@ pub fn convert(
         }
         Ok(())
     })?;
+
+    if request.write_abs_metadata {
+        abs_metadata::write_metadata_json(&output, &request)?;
+    }
 
     if request.write_marker {
         let source_folder = request.source_folder.as_deref().map(Path::new);

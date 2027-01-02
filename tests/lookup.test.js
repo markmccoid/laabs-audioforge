@@ -146,3 +146,31 @@ test("records pre-lookup backup and reverts individual or all overwritten fields
   assert.equal(book.description, "Original blurb");
   assert.equal(book.onlineBackup, undefined);
 });
+
+test("diffs, applies, and reverts Audnexus tags without colliding with probed audio tags", () => {
+  const book = {
+    title: "Dune",
+    tags: { author: "Frank Herbert", genre: "Science Fiction" },
+  };
+  const candidate = {
+    asin: "B002V1OF70",
+    title: "Dune",
+    authors: ["Frank Herbert"],
+    genres: ["Science Fiction"],
+    tags: ["Space Opera", "Classic"],
+  };
+  const { changes } = computeLookupDiff(book, candidate, "Frank Herbert", "Science Fiction");
+  const tagsChange = changes.find((row) => row.key === "tags");
+  assert.ok(tagsChange);
+  assert.equal(tagsChange.checked, true);
+  assert.equal(tagsChange.proposed, "Space Opera, Classic");
+
+  applyLookupSelection(book, candidate, ["tags"], "Frank Herbert", "Science Fiction");
+  assert.equal(book.bookTags, "Space Opera, Classic");
+  // Probed audio file tags object must stay untouched.
+  assert.deepEqual(book.tags, { author: "Frank Herbert", genre: "Science Fiction" });
+
+  assert.equal(revertLookupField(book, "tags"), true);
+  assert.equal(Object.hasOwn(book, "bookTags"), false);
+  assert.equal(book.onlineBackup, undefined);
+});

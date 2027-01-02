@@ -285,6 +285,8 @@ fn main() {
             existing_outputs,
             audiobookshelf::match_audiobookshelf_folders,
             audiobookshelf::match_audiobookshelf_subfolders,
+            audiobookshelf::list_audiobookshelf_libraries,
+            audiobookshelf::scan_audiobookshelf_library,
             open_folder,
             open_output_folder,
             search_google,

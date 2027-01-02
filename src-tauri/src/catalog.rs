@@ -245,6 +245,7 @@ pub struct OnlineBook {
     pub series_title: String,
     pub series_part: String,
     pub genres: Vec<String>,
+    pub tags: Vec<String>,
     pub description: String,
     pub cover_url: String,
 }
@@ -351,14 +352,30 @@ impl AudnexusBook {
             ),
             None => (String::new(), String::new()),
         };
-        let genres: Vec<String> = self
-            .genres
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|g| g.kind.as_deref() == Some("genre"))
-            .map(|g| g.name.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let mut genres = Vec::new();
+        let mut tags = Vec::new();
+        let mut seen_genres = HashSet::new();
+        let mut seen_tags = HashSet::new();
+        for g in self.genres.unwrap_or_default() {
+            let name = g.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let key = name.to_ascii_lowercase();
+            match g.kind.as_deref() {
+                Some("genre") => {
+                    if seen_genres.insert(key) {
+                        genres.push(name.to_owned());
+                    }
+                }
+                Some("tag") => {
+                    if seen_tags.insert(key) {
+                        tags.push(name.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
         let description = self
             .summary
             .as_deref()
@@ -383,6 +400,7 @@ impl AudnexusBook {
             series_title,
             series_part,
             genres,
+            tags,
             description,
             cover_url,
         }
@@ -1027,6 +1045,7 @@ mod tests {
         assert_eq!(online.series_title, "Dune Saga");
         assert_eq!(online.series_part, "1");
         assert_eq!(online.genres, vec!["Science Fiction"]);
+        assert_eq!(online.tags, vec!["Space Opera"]);
         assert_eq!(online.description, "Set on Arrakis.");
     }
 }

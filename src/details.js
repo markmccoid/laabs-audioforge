@@ -232,6 +232,7 @@ function showDetails(book) {
   const asin = book.asin ?? tags?.asin ?? "";
   const isbn = book.isbn ?? tags?.isbn ?? "";
   const description = book.description ?? tags?.description ?? "";
+  const bookTags = String(book.bookTags ?? "").trim();
   const identifiers = [
     asin ? `ASIN ${asin}` : "",
     isbn ? `ISBN ${isbn}` : "",
@@ -242,6 +243,11 @@ function showDetails(book) {
         escapeText(
           [seriesTitle, seriesPart ? `#${seriesPart}` : ""].filter(Boolean).join(" "),
         ) +
+        "</p>"
+      : "",
+    bookTags
+      ? '<p class="book-metadata"><small>TAGS</small>' +
+        escapeText(bookTags) +
         "</p>"
       : "",
     publisher || identifiers.length
