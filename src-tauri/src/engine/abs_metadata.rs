@@ -105,8 +105,10 @@ pub(crate) fn write_metadata_json(output: &Path, request: &Conversion) -> Result
     let payload = serde_json::to_string_pretty(&Value::Object(object))
         .map_err(|error| format!("Could not serialize metadata.json: {error}"))?;
 
+    // Avoid a leading dot so SMB/NAS shares with `hide dot files` never mark
+    // the staged file hidden before it is renamed to `metadata.json`.
     let mut temp = tempfile::Builder::new()
-        .prefix(".audioforge-metadata-")
+        .prefix("audioforge-metadata-")
         .suffix(".json")
         .tempfile_in(parent)
         .map_err(|error| format!("Could not stage metadata.json in '{}': {error}", parent.display()))?;
@@ -144,7 +146,15 @@ mod tests {
         };
 
         write_metadata_json(&output, &request).unwrap();
-        let text = fs::read_to_string(dir.path().join("metadata.json")).unwrap();
+        let metadata_path = dir.path().join("metadata.json");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            let attrs = fs::metadata(&metadata_path).unwrap().file_attributes();
+            assert_eq!(attrs & FILE_ATTRIBUTE_HIDDEN, 0);
+        }
+        let text = fs::read_to_string(&metadata_path).unwrap();
         let parsed: Value = serde_json::from_str(&text).unwrap();
 
         assert_eq!(parsed["title"], "Dune");
@@ -188,7 +198,15 @@ mod tests {
         };
 
         write_metadata_json(&output, &request).unwrap();
-        let text = fs::read_to_string(dir.path().join("metadata.json")).unwrap();
+        let metadata_path = dir.path().join("metadata.json");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            let attrs = fs::metadata(&metadata_path).unwrap().file_attributes();
+            assert_eq!(attrs & FILE_ATTRIBUTE_HIDDEN, 0);
+        }
+        let text = fs::read_to_string(&metadata_path).unwrap();
         let parsed: Value = serde_json::from_str(&text).unwrap();
 
         assert_eq!(parsed["language"], "English");
