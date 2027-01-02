@@ -253,6 +253,9 @@ let view = "home",
   library = {},
   solo = null,
   editing = null;
+let editorTakeover = false;
+let editorCompactPane = "overview";
+let expandedDescriptionKey = "";
 let activeId = "",
   root = "",
   originalFolder = "",
@@ -327,6 +330,9 @@ const settings = (b) => {
   return resolved;
 };
 const bookKey = (b) => b.key || `${activeId}:${b.id}`;
+function isDescriptionExpanded(b) {
+  return Boolean(b && expandedDescriptionKey === bookKey(b));
+}
 
 function newBook(
   {
@@ -646,7 +652,11 @@ function render() {
     (view === "library" ? libraryView(missingCounts) : views[view]()) +
     "</main>";
   paint();
-  if (view === "book") bindInspector(current());
+  if (view === "book") {
+    bindInspector(current());
+    if (typeof syncDescriptionOverflow === "function")
+      syncDescriptionOverflow();
+  }
   loadDisplayedBooks();
 }
 
@@ -973,6 +983,61 @@ function applyInspectorEdit(b, name, rawValue) {
   return false;
 }
 
+function renderBookDossier(b) {
+  const s = settings(b);
+  const selection = chapterSelection(b);
+  const tags = b.tags;
+  const seriesTitle = String(b.seriesTitle ?? tags?.seriesTitle ?? "").trim();
+  const seriesPart = String(b.seriesPart ?? tags?.seriesPart ?? "").trim();
+  const seriesLabel = [seriesTitle, seriesPart ? `#${seriesPart}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  const narrator = String(b.narrator ?? tags?.narrator ?? "").trim();
+  const durationSec = bookDuration(b);
+  const durationMins = durationSec != null ? Math.round(durationSec / 60) : 0;
+  const durationText =
+    durationSec == null
+      ? ""
+      : durationSec < 60
+        ? formatElapsedTime(durationSec)
+        : `${Math.floor(durationMins / 60)}h ${durationMins % 60}m`;
+  const artworkSource =
+    typeof coverSources !== "undefined" ? coverSources.get(b) : null;
+  const artworkLabel = b.coverPath
+    ? "Custom cover"
+    : artworkSource === "embedded"
+      ? "Embedded artwork"
+      : artworkSource === "folder"
+        ? "Folder artwork"
+        : "";
+  const searchQuery = [s.author, b.title]
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join(" ");
+  const sourceLocation = b.folder
+    ? `<div class="book-location"><small>SOURCE LOCATION</small>${locationButton("openFolder", b.folder, b.folder, "Open source folder")}</div>`
+    : "";
+  const detailsHtml = typeof showDetails === "function" ? showDetails(b) : "";
+  return `<div class="dossier-identity">
+      <div class="credits-stack">
+        ${seriesLabel ? `<span class="series-kicker">${escapeText(seriesLabel)}</span>` : ""}
+        <p class="author-line">${escapeText(s.author || "Unknown author")}</p>
+        ${narrator ? `<p class="narrator-line">Read by ${escapeText(narrator)}</p>` : ""}
+      </div>
+      <div class="tech-strip" aria-label="Source audio summary">
+        ${durationText ? `<span class="tech-pill">${escapeText(durationText)}</span>` : ""}
+        <span class="tech-pill" data-source-summary>${escapeText(sourceFileSummary(selection.files))}</span>
+        ${artworkLabel ? `<span class="tech-pill">${escapeText(artworkLabel)}</span>` : ""}
+      </div>
+    </div>
+    ${chapterOverview(b, selection.names)}
+    ${detailsHtml}
+    <div class="dossier-footer">
+      ${sourceLocation}
+      <div class="actions">${button("lookup:" + b.id, "Search Online", "search")}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div>
+    </div>`;
+}
+
 let inspectorSaveTimer = null;
 function bindInspector(b) {
   const form = $("#inspectorForm");
@@ -988,12 +1053,21 @@ function bindInspector(b) {
     if (finalPath && typeof finalPathPicker === "function") {
       finalPath.innerHTML = finalPathPicker(b);
     }
+    const dossier = $("#bookDossier");
+    if (dossier) {
+      dossier.innerHTML = renderBookDossier(b);
+      if (typeof syncDescriptionOverflow === "function")
+        syncDescriptionOverflow();
+    }
     clearTimeout(inspectorSaveTimer);
     if (activeId && b.id !== -1) {
       if (immediate) saveLibrary();
       else inspectorSaveTimer = setTimeout(() => saveLibrary(), 400);
     }
   };
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+  });
   form.addEventListener("input", (event) => {
     if (event.target?.name) commit(event.target, false);
   });
@@ -1017,18 +1091,11 @@ function editor() {
   const passThroughFormat = passThroughOutputFormat(selection.files);
   const passThroughProblem =
     resolvedMode === "pass-through" ? passThroughIssue(selection.files) : "";
-  const searchQuery = [s.author, b.title]
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .join(" ");
   const completed = jobs.findLast(
     (job) => job.key === bookKey(b) && job.status === "Done",
   );
   const convertedOutput =
     completed?.output || completed?.path || b.history?.outputPath || existingOutput(b);
-  const sourceLocation = b.folder
-    ? `<div class="book-location"><small>SOURCE LOCATION</small>${locationButton("openFolder", b.folder, b.folder, "Open source folder")}</div>`
-    : "";
   const outputLocation = convertedOutput
     ? `<div class="book-location"><small>OUTPUT LOCATION</small>${locationButton("openBookOutput", convertedOutput, convertedOutput, "Open converted output folder")}</div>`
     : "";
@@ -1037,9 +1104,20 @@ function editor() {
       ? formatCoverDimensions(coverDimensions(b))
       : "";
   const val = (key) => escapeText(b[key] ?? b.tags?.[key] ?? "");
-  return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line">${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
-    <div class="studio"><section class="content"><div class="master master-split"><div class="master-summary"><small>${escapeText(s.author || "Unknown author")}</small><h2>${escapeText(sourceFileSummary(selection.files))}</h2><p>${escapeText(displayChapter(chapterSource(b)))}</p>${showDetails(b)}${sourceLocation}<div class="actions">${button("lookup:" + b.id, "Search Online", "search")}${searchQuery ? button("searchGoogle:" + searchQuery, "Search Google", "search", "text-link") : ""}</div></div><div class="master-chapters">${chapterOverview(b, selection.names)}</div></div>${historyPanel(b)}${companionList(b)}</section>
+  return `<header><div><small>${editing ? "LIBRARY / BOOK EDITOR" : "SINGLE BOOK"}</small><h1>${escapeText(b.title)}</h1></div><div class="line"><button type="button" data-do="toggleEditorTakeover" aria-pressed="${editorTakeover}">${editorTakeover ? "Exit full-screen editor" : "Full-screen editor"}</button>${editing ? button("library", "Back to library") : importActions}${button("singleReview", "Review conversion", "next", "primary")}</div></header>
+    <div class="editor-mode-bar" role="toolbar" aria-label="Editor layout" data-takeover="${editorTakeover}">
+      <div class="segmented" role="tablist">
+        <button type="button" role="tab" data-do="editorPane:overview" aria-selected="${!editorTakeover && editorCompactPane === "overview"}">Book Overview</button>
+        <button type="button" role="tab" data-do="editorPane:editor" aria-selected="${editorTakeover || editorCompactPane === "editor"}">Edit Book (Full Screen)</button>
+      </div>
+      ${button("chapters:" + b.id, "Chapter Editor", "list", "ghost")}
+    </div>
+    <div class="studio" data-takeover="${editorTakeover}" data-compact-pane="${editorCompactPane}"><section class="content"><div class="master dossier-card" id="bookDossier">${renderBookDossier(b)}</div>${historyPanel(b)}${companionList(b)}</section>
     <section class="inspector">
+      <div class="inspector-topbar">
+        <h2>Edit Book</h2>
+        <button type="button" class="ghost inspector-expand-btn" data-do="toggleEditorTakeover">${editorTakeover ? "Restore split view" : "Expand editor"}</button>
+      </div>
       <div class="inspector-cover">
         <div class="editor-art">${cover(b)}</div>
         <div class="inspector-cover-meta">
@@ -1049,42 +1127,48 @@ function editor() {
         </div>
       </div>
       <form id="inspectorForm" class="inspector-form" autocomplete="off">
-        <div class="inspector-group">
-          <label>Title<input name="title" value="${escapeText(b.title)}"></label>
-          <div class="inspector-pair-eq">
-            <label>Author<input name="author" value="${escapeText(s.author)}"></label>
-            <label>Narrator<input name="narrator" value="${val("narrator")}"></label>
+        <div class="inspector-wide-grid">
+          <div class="inspector-col">
+            <div class="inspector-group">
+              <label>Title<input name="title" value="${escapeText(b.title)}"></label>
+              <div class="inspector-pair-eq">
+                <label>Author<input name="author" value="${escapeText(s.author)}"></label>
+                <label>Narrator<input name="narrator" value="${val("narrator")}"></label>
+              </div>
+            </div>
+            <div class="inspector-group">
+              <div class="inspector-pair">
+                <label>Series<input name="seriesTitle" value="${val("seriesTitle")}"></label>
+                <label>Part #<input name="seriesPart" value="${val("seriesPart")}"></label>
+              </div>
+              <div class="inspector-triple">
+                <label>Genre<input name="genre" value="${escapeText(s.genre)}"></label>
+                <label>Year<input name="year" value="${val("year")}"></label>
+                <label>Publisher<input name="publisher" value="${val("publisher")}"></label>
+              </div>
+              <div class="inspector-pair-eq">
+                <label>ASIN<input name="asin" value="${val("asin")}"></label>
+                <label>ISBN<input name="isbn" value="${val("isbn")}"></label>
+              </div>
+              <label>Tags<input name="bookTags" placeholder="Comma-separated tags" value="${val("bookTags")}"></label>
+            </div>
           </div>
-        </div>
-        <div class="inspector-group">
-          <div class="inspector-pair">
-            <label>Series<input name="seriesTitle" value="${val("seriesTitle")}"></label>
-            <label>Part #<input name="seriesPart" value="${val("seriesPart")}"></label>
+          <div class="inspector-col">
+            <div class="inspector-group">
+              <label>Description<textarea name="description" rows="4" placeholder="Add a book synopsis…">${val("description")}</textarea></label>
+            </div>
+            <details class="inspector-output" open>
+              <summary>Output</summary>
+              <div class="inspector-output-body">
+                <div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>
+                ${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}
+                ${outputLocation}
+                <div class="inspector-actions">${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</div>
+              </div>
+            </details>
           </div>
-          <div class="inspector-pair">
-            <label>Genre<input name="genre" value="${escapeText(s.genre)}"></label>
-            <label>Year<input name="year" value="${val("year")}"></label>
-          </div>
-          <label>Tags<input name="bookTags" placeholder="Comma-separated tags" value="${val("bookTags")}"></label>
-          <label>Publisher<input name="publisher" value="${val("publisher")}"></label>
-          <div class="inspector-pair-eq">
-            <label>ASIN<input name="asin" value="${val("asin")}"></label>
-            <label>ISBN<input name="isbn" value="${val("isbn")}"></label>
-          </div>
-        </div>
-        <div class="inspector-group">
-          <label>Description<textarea name="description" rows="3">${val("description")}</textarea></label>
         </div>
       </form>
-      <details class="inspector-output" open>
-        <summary>Output</summary>
-        <div class="inspector-output-body">
-          <div class="engine-badges"><span class="badge engine">${escapeText(modeLabel)}</span>${strategyLabel ? `<span class="badge engine">${escapeText(strategyLabel)}</span>` : ""}</div>
-          ${resolvedMode === "convert" ? `<div class="formats">${["M4B", "MP3"].map((format) => button("format:" + format, format, "", s.format === format ? "primary" : "")).join("")}</div><small>AUDIO QUALITY</small><p>${escapeText(s.quality)}</p><div id="finalPath">${finalPathPicker(b)}</div>` : resolvedMode === "pass-through" ? `<small>LOSSLESS OUTPUT</small><p>${escapeText(passThroughFormat)} · source audio copy</p>${passThroughProblem ? `<p class="form-error">${escapeText(passThroughProblem)}</p>` : ""}<div id="finalPath">${finalPathPicker(b)}</div>` : `<p class="mode-note">Updates tags, artwork, and embedded chapter names on the original source file.</p>`}
-          ${outputLocation}
-          <div class="inspector-actions">${button("options:" + b.id, "Book Details", "settings")}${button("settings", "App defaults")}</div>
-        </div>
-      </details>
     </section></div>`;
 }
 
@@ -1826,8 +1910,35 @@ async function action(key, arg, element) {
     }
     case "edit":
       editing = b;
+      editorTakeover = false;
+      editorCompactPane = "overview";
       view = "book";
       break;
+    case "toggleDescription": {
+      const book = current();
+      if (!book) return;
+      const k = bookKey(book);
+      expandedDescriptionKey = expandedDescriptionKey === k ? "" : k;
+      const dossier = $("#bookDossier");
+      if (dossier) {
+        dossier.innerHTML = renderBookDossier(book);
+        if (typeof syncDescriptionOverflow === "function")
+          syncDescriptionOverflow();
+      } else {
+        render();
+      }
+      return;
+    }
+    case "toggleEditorTakeover":
+      editorTakeover = !editorTakeover;
+      if (editorTakeover) editorCompactPane = "editor";
+      render();
+      return;
+    case "editorPane":
+      editorCompactPane = arg === "editor" ? "editor" : "overview";
+      if (editorCompactPane === "overview") editorTakeover = false;
+      render();
+      return;
     case "open":
     case "files":
     case "folder":

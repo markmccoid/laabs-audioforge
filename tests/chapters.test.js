@@ -181,11 +181,11 @@ test("library views show full audiobook duration and the editor counts source fo
   `, context);
   assert.match(result.cards, /shelf-byline[\s\S]*datetime="PT5200S"[^>]*>1:26:40<\/time>/);
   assert.match(result.list, /<span>Duration<\/span>[\s\S]*datetime="PT5200S"[^>]*>1:26:40<\/time>/);
-  assert.match(result.mixed, /<h2>2 MP3 files, 1 FLAC file<\/h2>/);
-  assert.match(result.edited, /<h2>2 MP3 files<\/h2>/);
+  assert.match(result.mixed, /data-source-summary[^>]*>2 MP3 files, 1 FLAC file<\/span>/);
+  assert.match(result.edited, /data-source-summary[^>]*>2 MP3 files<\/span>/);
   assert.match(result.shortened, /datetime="PT5100S"[^>]*>1:25:00<\/time>/);
   assert.match(result.unavailable, /Audiobook duration unavailable/);
-  assert.match(result.single, /<h2>1 M4B file<\/h2>/);
+  assert.match(result.single, /data-source-summary[^>]*>1 M4B file<\/span>/);
   assert.match(result.embedded, /datetime="PT7200S"[^>]*>2:00:00<\/time>/);
 });
 

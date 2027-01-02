@@ -474,8 +474,8 @@ footer {
 }
 .studio {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 24px;
+  grid-template-columns: minmax(340px, 1.04fr) minmax(360px, 0.96fr);
+  gap: clamp(18px, 2.2vw, 30px);
   align-items: start;
 }
 [data-design="dispatch"] .workspace {
@@ -744,9 +744,6 @@ summary {
   }
   body[data-design] .studio {
     grid-template-columns: 1fr;
-  }
-  .studio .inspector {
-    grid-row: 1;
   }
   .table {
     overflow: auto;
