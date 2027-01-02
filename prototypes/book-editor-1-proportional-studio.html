@@ -1,0 +1,1524 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Prototype 1 · Proportional Studio &amp; Slide-Over Takeover — LAABS AudioForge</title>
+    <style>
+      /* ==========================================================================
+         LAABS AudioForge — Fieldguide Paper & Fieldguide Night Tokens (from themes.css)
+         Prototype 1: Proportional Auto-Expanding Studio + Structured Dossier
+         ========================================================================== */
+      :root,
+      [data-theme="light"] {
+        color-scheme: light;
+        --bg: #ece9df;
+        --surface: #faf8f2;
+        --surface-nested: #f0eee5;
+        --surface-sunken: #e4e1d6;
+        --color: #1c3128;
+        --sub: #58655c;
+        --muted: #768379;
+        --border: #cfd3c6;
+        --border-strong: #b6bdad;
+        --input-bg: #ffffff;
+        --input-border: #bdc3b4;
+        --input-border-hover: #96a392;
+        --input-shadow: inset 0 1px 2px rgba(24, 42, 32, 0.06);
+        --btn-bg: #e3e8dc;
+        --btn-fg: #1f392d;
+        --btn-border: #bfc8b6;
+        --btn-hover-bg: #d4dfd0;
+        --btn-hover-border: #99ad98;
+        --btn-shadow: 0 1px 0 rgba(25, 48, 36, 0.08);
+        --accent: #21543d;
+        --accent-hover: #194431;
+        --light: #dce8de;
+        --on: #fffef9;
+        --focus-ring: #b87c32;
+        --sidebar-bg: #193e32;
+        --sidebar-fg: #f9f5e6;
+        --sidebar-muted: #b6c9bc;
+        --sidebar-button-fg: #e5ebe3;
+        --sidebar-hover-bg: #365849;
+        --sidebar-hover-fg: #fff7db;
+        --sidebar-brand-accent: #d6b981;
+        --sidebar-border: #254f40;
+        --info-bg: #dcebf0;
+        --info-fg: #23536c;
+        --engine-bg: #ddece0;
+        --engine-fg: #2f5440;
+        --warn-bg: #f9e7c6;
+        --warn-fg: #80470b;
+        --radius: 7px;
+        --display: Georgia, serif;
+        --shadow-art: 0 4px 12px rgba(20, 41, 30, 0.16);
+        --shadow-float: 0 14px 36px rgba(16, 30, 22, 0.22);
+      }
+
+      [data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #0f1513;
+        --surface: #18211e;
+        --surface-nested: #1f2b27;
+        --surface-sunken: #121a17;
+        --color: #ebf0eb;
+        --sub: #95a89f;
+        --muted: #6f8279;
+        --border: #2e3f39;
+        --border-strong: #415850;
+        --input-bg: #101715;
+        --input-border: #374b44;
+        --input-border-hover: #537167;
+        --input-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+        --btn-bg: #273732;
+        --btn-fg: #e6efe9;
+        --btn-border: #3d544c;
+        --btn-hover-bg: #32463f;
+        --btn-hover-border: #56766b;
+        --btn-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+        --accent: #4cae7c;
+        --accent-hover: #5ec18f;
+        --light: #1e352a;
+        --on: #091810;
+        --focus-ring: #d6b981;
+        --sidebar-bg: #121b18;
+        --sidebar-fg: #edf3ee;
+        --sidebar-muted: #8ca197;
+        --sidebar-button-fg: #d4e0d9;
+        --sidebar-hover-bg: #22352e;
+        --sidebar-hover-fg: #f4f9f5;
+        --sidebar-brand-accent: #d6b981;
+        --sidebar-border: #23322c;
+        --info-bg: #1a3340;
+        --info-fg: #8bcce6;
+        --engine-bg: #1d3429;
+        --engine-fg: #8fd4ae;
+        --warn-bg: #3d2f18;
+        --warn-fg: #f3c474;
+        --shadow-art: 0 4px 14px rgba(0, 0, 0, 0.45);
+        --shadow-float: 0 18px 42px rgba(0, 0, 0, 0.62);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--surface-sunken);
+        color: var(--color);
+        font: 14px/1.45 "Segoe UI", system-ui, sans-serif;
+        padding-bottom: 72px;
+      }
+
+      svg {
+        width: 17px;
+        height: 17px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.75;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+      }
+
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: inherit;
+        border-radius: var(--radius);
+        min-width: 0;
+      }
+
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 8px 13px;
+        font-weight: 600;
+        font-size: 13px;
+        color: var(--btn-fg);
+        background: var(--btn-bg);
+        border: 1px solid var(--btn-border);
+        box-shadow: var(--btn-shadow);
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background-color 0.12s, border-color 0.12s, color 0.12s;
+      }
+
+      button:hover:not(:disabled) {
+        background: var(--btn-hover-bg);
+        border-color: var(--btn-hover-border);
+      }
+
+      button.primary {
+        background: var(--accent);
+        color: var(--on);
+        border-color: transparent;
+      }
+
+      button.primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+
+      button.ghost {
+        background: transparent;
+        border-color: transparent;
+        box-shadow: none;
+        color: var(--sub);
+        padding: 6px 10px;
+      }
+
+      button.ghost:hover:not(:disabled) {
+        background: var(--light);
+        color: var(--accent);
+      }
+
+      button[aria-pressed="true"]:not(.primary) {
+        background: var(--light);
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+
+      input,
+      select,
+      textarea {
+        padding: 8px 10px;
+        background: var(--input-bg);
+        border: 1px solid var(--input-border);
+        box-shadow: var(--input-shadow);
+        color: var(--color);
+        width: 100%;
+      }
+
+      input:hover,
+      select:hover,
+      textarea:hover {
+        border-color: var(--input-border-hover);
+      }
+
+      :focus-visible {
+        outline: 3px solid var(--focus-ring);
+        outline-offset: 2px;
+      }
+
+      /* Prototype Lab Harness Bar (lets user simulate window sizes or resize naturally) */
+      .proto-harness {
+        position: sticky;
+        top: 0;
+        z-index: 40;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px 16px;
+        padding: 8px 16px;
+        background: #132820;
+        color: #eef3ec;
+        border-bottom: 1px solid #2b4d3f;
+        font-size: 12.5px;
+      }
+
+      .proto-harness strong {
+        color: #e4c994;
+        font-size: 13px;
+      }
+
+      .proto-controls {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .proto-controls button,
+      .proto-controls select {
+        padding: 4px 9px;
+        font-size: 12px;
+        background: #1f3c31;
+        color: #e8f0eb;
+        border: 1px solid #386051;
+        box-shadow: none;
+        width: auto;
+      }
+
+      .proto-controls button[aria-pressed="true"] {
+        background: #d6b981;
+        color: #162920;
+        border-color: #d6b981;
+      }
+
+      .proto-readout {
+        font-variant-numeric: tabular-nums;
+        color: #b5cbc0;
+        padding: 2px 8px;
+        background: rgba(0, 0, 0, 0.25);
+        border-radius: 5px;
+      }
+
+      /* Simulated Viewport Stage */
+      .viewport-stage {
+        margin: 0 auto;
+        width: 100%;
+        background: var(--bg);
+        min-height: calc(100vh - 46px);
+        box-shadow: 0 0 0 1px var(--border);
+        container-type: inline-size;
+        container-name: window;
+        transition: max-width 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .app-shell {
+        display: grid;
+        grid-template-columns: 214px minmax(0, 1fr);
+        min-height: calc(100vh - 46px);
+      }
+
+      /* App Sidebar */
+      aside.app-nav {
+        background: var(--sidebar-bg);
+        color: var(--sidebar-fg);
+        border-right: 1px solid var(--sidebar-border);
+        padding: 26px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 28px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font: bold 22px var(--display);
+        padding-left: 6px;
+      }
+
+      .brand svg {
+        width: 28px;
+        height: 28px;
+        color: var(--sidebar-brand-accent);
+        stroke-width: 2.3;
+      }
+
+      .nav-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .nav-list button {
+        justify-content: flex-start;
+        background: transparent;
+        border: 0;
+        box-shadow: none;
+        color: var(--sidebar-button-fg);
+        padding: 10px 12px;
+        font-size: 13.5px;
+      }
+
+      .nav-list button:hover,
+      .nav-list button.active {
+        background: var(--sidebar-hover-bg);
+        color: var(--sidebar-hover-fg);
+      }
+
+      .queue-counts {
+        list-style: none;
+        margin: 2px 0 0;
+        padding: 0 12px 0 36px;
+        font-size: 12px;
+        color: var(--sidebar-muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .queue-counts li {
+        display: flex;
+        justify-content: space-between;
+        padding: 2px 0;
+      }
+
+      .nav-end {
+        margin-top: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      /* Workspace Main */
+      main.workspace {
+        padding: 32px clamp(18px, 3.2vw, 48px);
+        max-width: 2160px;
+        width: 100%;
+        margin: 0 auto;
+        align-self: start;
+      }
+
+      .page-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 14px 20px;
+        margin-bottom: 20px;
+      }
+
+      .kicker {
+        display: block;
+        font-size: 11px;
+        letter-spacing: 1.35px;
+        font-weight: 700;
+        color: var(--sub);
+        text-transform: uppercase;
+      }
+
+      .page-header h1 {
+        font: 400 clamp(28px, 3vw, 42px)/1.12 var(--display);
+        letter-spacing: -0.025em;
+        margin: 4px 0 0;
+        overflow-wrap: anywhere;
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      /* Small-window mode bar (shows automatically when window < 980px or when takeover active) */
+      .compact-mode-bar {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 16px;
+        padding: 8px 10px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+      }
+
+      .segmented {
+        display: inline-flex;
+        background: var(--surface-sunken);
+        padding: 3px;
+        border-radius: 6px;
+        gap: 3px;
+      }
+
+      .segmented button {
+        border: 0;
+        box-shadow: none;
+        background: transparent;
+        padding: 6px 13px;
+        font-size: 12.5px;
+        border-radius: 5px;
+      }
+
+      .segmented button[aria-selected="true"] {
+        background: var(--accent);
+        color: var(--on);
+      }
+
+      /* ==========================================================================
+         CORE INNOVATION 1: Proportional Auto-Expanding Studio Grid
+         Instead of `minmax(0, 1fr) 340px`, the right editor scales proportionally
+         from 380px up to 52%+ of wide monitors, and uses @container queries inside!
+         ========================================================================== */
+      .studio-proportional {
+        display: grid;
+        grid-template-columns: minmax(360px, 1.04fr) minmax(380px, 0.96fr);
+        gap: clamp(18px, 2.2vw, 30px);
+        align-items: start;
+      }
+
+      @container window (min-width: 1520px) {
+        .studio-proportional {
+          grid-template-columns: minmax(440px, 0.92fr) minmax(540px, 1.08fr);
+        }
+      }
+
+      /* Full-screen Editor Takeover State (works at ANY size via button, or automatically on small screens) */
+      .workspace[data-takeover="true"] .studio-proportional {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .workspace[data-takeover="true"] .left-dossier {
+        display: none;
+      }
+
+      .workspace[data-takeover="true"] .compact-mode-bar {
+        display: flex;
+      }
+
+      .workspace[data-takeover="true"] .editor-panel {
+        position: static;
+        max-width: 1180px;
+        width: 100%;
+        margin: 0 auto;
+        border-color: var(--accent);
+      }
+
+      /* ==========================================================================
+         CORE INNOVATION 2: Well-Situated Left Area ("Editorial Dossier")
+         - Literary identity leads (not "42 MP3 files")
+         - Description sits in its own clearly labeled reading frame with high-contrast prose
+         - Smooth Expand / Collapse button when description exceeds 4 lines
+         - Technical audio facts & chapters are cleanly separated below
+         ========================================================================== */
+      .left-dossier {
+        display: grid;
+        gap: 18px;
+        min-width: 0;
+      }
+
+      .dossier-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 22px;
+        display: grid;
+        gap: 20px;
+      }
+
+      .identity-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px 18px;
+        padding-bottom: 16px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .credits-stack {
+        display: grid;
+        gap: 5px;
+        min-width: 0;
+      }
+
+      .series-kicker {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--accent);
+        letter-spacing: 0.3px;
+      }
+
+      .author-line {
+        font: 600 19px/1.25 var(--display);
+        color: var(--color);
+        margin: 0;
+      }
+
+      .narrator-line {
+        margin: 0;
+        color: var(--sub);
+        font-size: 13.5px;
+      }
+
+      /* Compact Technical Audio Pill Strip (replaces giant "<h2>42 MP3 files</h2>") */
+      .tech-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .tech-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 9px;
+        border-radius: 5px;
+        background: var(--surface-nested);
+        border: 1px solid var(--border);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--color);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .tech-pill span {
+        color: var(--sub);
+        font-weight: 500;
+      }
+
+      /* Clearly Demarcated, Expandable Description Box */
+      .description-box {
+        background: var(--surface-nested);
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--accent);
+        border-radius: 4px var(--radius) var(--radius) 4px;
+        padding: 15px 18px;
+        display: grid;
+        gap: 8px;
+      }
+
+      .section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .section-head .kicker {
+        color: var(--accent);
+      }
+
+      .word-meta {
+        font-size: 11.5px;
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .description-Viewport {
+        position: relative;
+      }
+
+      .description-prose {
+        margin: 0;
+        color: var(--color);
+        font-size: 14.5px;
+        line-height: 1.62;
+        max-width: 68ch;
+        white-space: pre-line;
+      }
+
+      .description-box[data-clamped="true"]:not([data-expanded="true"]) .description-prose {
+        display: -webkit-box;
+        -webkit-line-clamp: 4;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+
+      .description-box[data-clamped="true"]:not([data-expanded="true"]) .description-fade {
+        position: absolute;
+        inset: auto 0 0 0;
+        height: 34px;
+        background: linear-gradient(to bottom, transparent, var(--surface-nested));
+        pointer-events: none;
+      }
+
+      .description-empty {
+        margin: 0;
+        color: var(--sub);
+        font-style: italic;
+        font-size: 13.5px;
+      }
+
+      .desc-toggle {
+        justify-self: start;
+        padding: 5px 10px;
+        font-size: 12px;
+        background: var(--surface);
+      }
+
+      /* Structured Metadata Grid (<dl>) */
+      .catalog-dl {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+        gap: 12px 18px;
+        margin: 0;
+        padding-top: 4px;
+      }
+
+      .catalog-dl div {
+        min-width: 0;
+      }
+
+      .catalog-dl dt {
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+        text-transform: uppercase;
+        color: var(--sub);
+        margin-bottom: 3px;
+      }
+
+      .catalog-dl dd {
+        margin: 0;
+        font-size: 13.5px;
+        color: var(--color);
+        overflow-wrap: anywhere;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .tag-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+
+      .tag-chip {
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--light);
+        color: var(--accent);
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+
+      .dossier-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+      }
+
+      .path-link {
+        font-size: 12.5px;
+        color: var(--sub);
+        overflow-wrap: anywhere;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      /* Chapters & History Lower Cards */
+      .secondary-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.9fr);
+        gap: 18px;
+        align-items: start;
+      }
+
+      @container window (max-width: 1260px) {
+        .secondary-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .sub-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 18px 20px;
+      }
+
+      .sub-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .sub-card h2 {
+        font: 400 19px var(--display);
+        margin: 0;
+      }
+
+      .chapter-ol {
+        margin: 0;
+        padding-left: 22px;
+        display: grid;
+        gap: 6px;
+        font-size: 13px;
+      }
+
+      .chapter-ol li {
+        padding-left: 4px;
+      }
+
+      .chapter-ol li span {
+        float: right;
+        color: var(--sub);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+      }
+
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 5px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--engine-bg);
+        color: var(--engine-fg);
+      }
+
+      .badge.info {
+        background: var(--info-bg);
+        color: var(--info-fg);
+      }
+
+      /* ==========================================================================
+         RIGHT SIDE EDITOR (.editor-panel) WITH CONTAINER QUERIES
+         Auto-expands smoothly as window enlarges and rearranges internal fields!
+         ========================================================================== */
+      .editor-panel {
+        background: var(--surface);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius);
+        padding: 20px 22px;
+        position: sticky;
+        top: 58px;
+        container-type: inline-size;
+        container-name: editor;
+      }
+
+      .editor-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-bottom: 14px;
+        margin-bottom: 16px;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .editor-topbar-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .editor-topbar h2 {
+        font: 700 17px var(--display);
+        margin: 0;
+      }
+
+      .editor-width-tag {
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        color: var(--sub);
+        background: var(--surface-nested);
+        padding: 2px 7px;
+        border-radius: 4px;
+      }
+
+      .editor-hero {
+        display: grid;
+        grid-template-columns: 92px minmax(0, 1fr);
+        gap: 16px;
+        align-items: center;
+        margin-bottom: 16px;
+      }
+
+      .cover-canvas {
+        width: 100%;
+        aspect-ratio: 4 / 5;
+        border-radius: 4px 6px 6px 4px;
+        box-shadow: var(--shadow-art);
+        display: block;
+      }
+
+      .editor-form {
+        display: grid;
+        gap: 14px;
+      }
+
+      .field-group {
+        display: grid;
+        gap: 10px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+      }
+
+      .editor-form label {
+        display: grid;
+        gap: 4px;
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--sub);
+      }
+
+      .editor-form textarea {
+        resize: vertical;
+        min-height: 92px;
+        line-height: 1.5;
+      }
+
+      .row-2 {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+
+      .row-series {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 86px;
+        gap: 10px;
+      }
+
+      .row-3 {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+
+      /* Container Queries: As the side editor widens, fields expand into crisp multi-column rows! */
+      @container editor (min-width: 430px) {
+        .row-2 {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+        .row-3 {
+          grid-template-columns: minmax(0, 1.3fr) 92px minmax(0, 1.1fr);
+        }
+      }
+
+      @container editor (min-width: 620px) {
+        .editor-hero {
+          grid-template-columns: 108px minmax(0, 1fr);
+        }
+        .editor-wide-split {
+          display: grid;
+          grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+          gap: 18px;
+          align-items: start;
+        }
+        .editor-wide-split .field-group:first-child {
+          border-top: 0;
+          padding-top: 0;
+        }
+        .editor-form textarea {
+          min-height: 138px;
+        }
+      }
+
+      .output-drawer {
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+      }
+
+      .output-drawer summary {
+        cursor: pointer;
+        font: 700 16px var(--display);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        list-style: none;
+      }
+
+      .output-box {
+        margin-top: 12px;
+        padding: 12px 14px;
+        background: var(--surface-nested);
+        border-radius: var(--radius);
+        display: grid;
+        gap: 10px;
+      }
+
+      .resolved-path {
+        margin: 0;
+        font-family: Consolas, "Cascadia Mono", monospace;
+        font-size: 12px;
+        color: var(--accent);
+        background: var(--surface);
+        padding: 7px 9px;
+        border-radius: 5px;
+        border: 1px solid var(--border);
+        overflow-wrap: anywhere;
+      }
+
+      /* Responsive Narrow Window Behavior (< 980px container width) */
+      @container window (max-width: 980px) {
+        .app-shell {
+          grid-template-columns: 1fr;
+        }
+        aside.app-nav {
+          flex-direction: row;
+          flex-wrap: wrap;
+          align-items: center;
+          padding: 10px 16px;
+          gap: 8px;
+        }
+        .nav-list,
+        .nav-end {
+          flex-direction: row;
+          margin: 0;
+        }
+        .queue-counts {
+          display: none;
+        }
+        .compact-mode-bar {
+          display: flex;
+        }
+        .studio-proportional {
+          grid-template-columns: 1fr;
+        }
+        .editor-panel {
+          position: static;
+        }
+        /* When narrow and user selects Overview tab vs Editor takeover tab */
+        .workspace[data-compact-pane="overview"] .editor-panel {
+          display: none;
+        }
+        .workspace[data-compact-pane="editor"] .left-dossier {
+          display: none;
+        }
+      }
+
+      /* Floating Prototype Variant Switcher (bottom-center pill per prototype skill) */
+      .proto-switcher {
+        position: fixed;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 50;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        background: #162b22;
+        color: #f4f7f4;
+        border: 1px solid #3c6855;
+        border-radius: 999px;
+        box-shadow: var(--shadow-float);
+        font-size: 12.5px;
+      }
+
+      .proto-switcher a {
+        color: #cfe0d6;
+        text-decoration: none;
+        padding: 5px 11px;
+        border-radius: 999px;
+        font-weight: 600;
+      }
+
+      .proto-switcher a:hover {
+        background: #254739;
+        color: #ffffff;
+      }
+
+      .proto-switcher a[aria-current="page"] {
+        background: #d6b981;
+        color: #162920;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Prototype Testing Controls -->
+    <div class="proto-harness" role="region" aria-label="Prototype controls">
+      <div>
+        <strong>Prototype 1: Proportional Studio &amp; Slide-Over Takeover</strong>
+        <span class="proto-readout" id="dimsReadout">Window: — · Editor: —</span>
+      </div>
+      <div class="proto-controls">
+        <span>Simulate window:</span>
+        <button type="button" data-sim-width="100%" aria-pressed="true">Full Browser</button>
+        <button type="button" data-sim-width="1680px" aria-pressed="false">Wide 1680</button>
+        <button type="button" data-sim-width="1220px" aria-pressed="false">Laptop 1220</button>
+        <button type="button" data-sim-width="820px" aria-pressed="false">Small 820</button>
+        <label style="display:inline-flex;align-items:center;gap:5px;margin-left:6px">
+          Sample:
+          <select id="sampleSelect" aria-label="Sample book data">
+            <option value="long">Long description (3 paragraphs)</option>
+            <option value="short">Short description (fits in 3 lines)</option>
+            <option value="missing">Missing description &amp; sparse tags</option>
+          </select>
+        </label>
+        <button type="button" id="themeBtn">Dark mode</button>
+      </div>
+    </div>
+
+    <div class="viewport-stage" id="stage">
+      <div class="app-shell">
+        <aside class="app-nav" aria-label="Workspace navigation">
+          <div class="brand">
+            <svg viewBox="0 0 24 24"><path d="M2 10v4m4-8v12M10 3v18m4-15v12m4-10v8m4-6v4" /></svg>
+            AudioForge
+          </div>
+          <nav class="nav-list">
+            <button type="button">Home</button>
+            <button type="button" class="active">Library</button>
+            <button type="button">Single book</button>
+            <button type="button">Queue</button>
+            <ul class="queue-counts">
+              <li><span>Running</span><span>0</span></li>
+              <li><span>Queued</span><span>2</span></li>
+              <li><span>Finished</span><span>14</span></li>
+            </ul>
+          </nav>
+          <div class="nav-end">
+            <button type="button" class="ghost" style="color:inherit;justify-content:flex-start" id="sidebarThemeBtn">Toggle theme</button>
+          </div>
+        </aside>
+
+        <main class="workspace" id="workspace" data-takeover="false" data-compact-pane="editor">
+          <header class="page-header">
+            <div>
+              <span class="kicker">Library / Book Editor</span>
+              <h1 id="pageTitle">The Way of Kings</h1>
+            </div>
+            <div class="header-actions">
+              <button type="button" id="takeoverBtn" aria-pressed="false" title="Let the book editor take over the full workspace (Shortcut: E)">
+                <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" /></svg>
+                <span id="takeoverLabel">Full-screen editor</span>
+              </button>
+              <button type="button">Back to library</button>
+              <button type="button" class="primary">Review conversion →</button>
+            </div>
+          </header>
+
+          <!-- Appears automatically on small windows OR when Full-screen editor takeover is toggled -->
+          <div class="compact-mode-bar" role="toolbar" aria-label="Small window view switcher">
+            <div class="segmented" role="tablist">
+              <button type="button" role="tab" data-pane-btn="overview" aria-selected="false">
+                Book Overview &amp; Chapters
+              </button>
+              <button type="button" role="tab" data-pane-btn="editor" aria-selected="true">
+                Edit Book (Full Screen)
+              </button>
+            </div>
+            <span style="font-size:12px;color:var(--sub)" id="compactHint">Editor is taking over the workspace</span>
+          </div>
+
+          <div class="studio-proportional">
+            <!-- LEFT AREA: Structured Editorial Dossier -->
+            <section class="left-dossier" aria-label="Book summary and chapters">
+              <article class="dossier-card">
+                <div class="identity-header">
+                  <div class="credits-stack">
+                    <span class="series-kicker" id="roSeries">THE STORMLIGHT ARCHIVE · BOOK #1</span>
+                    <p class="author-line" id="roAuthor">Brandon Sanderson</p>
+                    <p class="narrator-line" id="roNarrator">Read by Michael Kramer, Kate Reading</p>
+                  </div>
+                  <div class="tech-strip" aria-label="Source audio summary">
+                    <span class="tech-pill">45h 34m</span>
+                    <span class="tech-pill">42 MP3 files <span>· 1.48 GiB</span></span>
+                    <span class="tech-pill"><span>Chapters:</span> One per file</span>
+                  </div>
+                </div>
+
+                <!-- Clearly Situated & Expandable Description Box -->
+                <section class="description-box" id="descBox" data-clamped="true" data-expanded="false" aria-labelledby="descHeading">
+                  <div class="section-head">
+                    <span class="kicker" id="descHeading">Description</span>
+                    <span class="word-meta" id="descMeta"></span>
+                  </div>
+                  <div class="description-Viewport">
+                    <p class="description-prose" id="roDescription"></p>
+                    <div class="description-fade" aria-hidden="true"></div>
+                  </div>
+                  <button type="button" class="desc-toggle" id="descToggleBtn" aria-expanded="false">
+                    Show full description ▾
+                  </button>
+                </section>
+
+                <!-- Clean 2-column Metadata Definition Grid -->
+                <dl class="catalog-dl">
+                  <div>
+                    <dt>Edition &amp; Publisher</dt>
+                    <dd id="roEdition">Macmillan Audio · 2010</dd>
+                  </div>
+                  <div>
+                    <dt>Catalog IDs</dt>
+                    <dd id="roIds">ASIN B003ZWFO7E · ISBN 9781427208415</dd>
+                  </div>
+                  <div>
+                    <dt>Genre</dt>
+                    <dd id="roGenre">Epic Fantasy</dd>
+                  </div>
+                  <div>
+                    <dt>Tags</dt>
+                    <dd><div class="tag-list" id="roTags"></div></dd>
+                  </div>
+                </dl>
+
+                <div class="dossier-footer">
+                  <span class="path-link" title="D:\Audiobooks\Incoming\Brandon Sanderson\The Way of Kings">
+                    <svg viewBox="0 0 24 24"><path d="M2 6q0-2 2-2h5l3 3h8q2 0 2 2v10H2z" /></svg>
+                    D:\Audiobooks\Incoming\Brandon Sanderson\The Way of Kings
+                  </span>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap">
+                    <button type="button">
+                      <svg viewBox="0 0 24 24"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6" /></svg>
+                      Search Online
+                    </button>
+                    <button type="button" class="ghost">Search Google</button>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Secondary Cards: Chapters + History/Companions -->
+              <div class="secondary-grid">
+                <section class="sub-card">
+                  <div class="sub-card-head">
+                    <h2>Chapters (42)</h2>
+                    <button type="button">Edit chapters</button>
+                  </div>
+                  <ol class="chapter-ol">
+                    <li>Prelude to the Stormlight Archive <span>09:42</span></li>
+                    <li>Prologue: To Kill <span>26:15</span></li>
+                    <li>Chapter 1: Stormblessed <span>31:08</span></li>
+                    <li>Chapter 2: Honor is Dead <span>44:19</span></li>
+                    <li>Chapter 3: City of Bells <span>38:51</span></li>
+                    <li>Chapter 4: The Shattered Plains <span>52:04</span></li>
+                    <li>Chapter 5: Heretic <span>41:30</span></li>
+                    <li>Chapter 6: Bridge Four <span>49:12</span></li>
+                  </ol>
+                  <p style="margin:10px 0 0;font-size:12px;color:var(--sub)">+ 34 more chapters in source order</p>
+                </section>
+
+                <div style="display:grid;gap:18px">
+                  <section class="sub-card">
+                    <div class="sub-card-head">
+                      <h2>Conversion status</h2>
+                      <span class="badge info">LAABS ✓</span>
+                    </div>
+                    <p style="margin:0 0 10px;font-size:13px;color:var(--sub)">
+                      Converted 12/18/2026 · M4B · Bulk conversion skips this book unless reviewed individually.
+                    </p>
+                    <button type="button" style="font-size:12px;padding:6px 10px">Clear LAABS badge</button>
+                  </section>
+
+                  <section class="sub-card">
+                    <div class="sub-card-head">
+                      <h2>Companion files (2)</h2>
+                    </div>
+                    <div style="display:grid;gap:6px;font-size:12.5px">
+                      <div><strong style="color:var(--accent)">PDF</strong> &nbsp;Roshar_World_Map_Folio.pdf</div>
+                      <div><strong style="color:var(--accent)">JPG</strong> &nbsp;Way_of_Kings_Endpapers.jpg</div>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </section>
+
+            <!-- RIGHT SIDE AREA: Auto-Expanding Book Editor -->
+            <section class="editor-panel" id="editorPanel" aria-label="Book Editor">
+              <div class="editor-topbar">
+                <div class="editor-topbar-title">
+                  <h2>Edit Book</h2>
+                  <span class="editor-width-tag" id="editorWidthTag">Auto-expanding</span>
+                </div>
+                <button type="button" class="ghost" id="panelTakeoverBtn" title="Expand or restore editor">
+                  <span id="panelTakeoverText">⤢ Expand to screen</span>
+                </button>
+              </div>
+
+              <div class="editor-hero">
+                <canvas class="cover-canvas" id="coverCanvas" width="320" height="400"></canvas>
+                <div style="display:grid;gap:6px;justify-items:start">
+                  <span class="kicker">Cover Artwork</span>
+                  <div style="font-size:13px;font-weight:600">Embedded artwork · 2400 × 2400 px</div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+                    <button type="button" style="padding:6px 10px;font-size:12px">Change cover</button>
+                    <button type="button" class="ghost" style="padding:6px 8px;font-size:12px">Compare covers</button>
+                  </div>
+                </div>
+              </div>
+
+              <form id="editorForm" class="editor-form" autocomplete="off" onsubmit="return false">
+                <div class="editor-wide-split">
+                  <div style="display:grid;gap:14px">
+                    <div class="field-group">
+                      <label>Title <input name="title" /></label>
+                      <div class="row-2">
+                        <label>Author <input name="author" /></label>
+                        <label>Narrator <input name="narrator" /></label>
+                      </div>
+                    </div>
+
+                    <div class="field-group">
+                      <div class="row-series">
+                        <label>Series <input name="seriesTitle" /></label>
+                        <label>Part # <input name="seriesPart" /></label>
+                      </div>
+                      <div class="row-3">
+                        <label>Genre <input name="genre" /></label>
+                        <label>Year <input name="year" /></label>
+                        <label>Publisher <input name="publisher" /></label>
+                      </div>
+                      <div class="row-2">
+                        <label>ASIN <input name="asin" /></label>
+                        <label>ISBN <input name="isbn" /></label>
+                      </div>
+                      <label>Tags <input name="bookTags" placeholder="Comma-separated tags" /></label>
+                    </div>
+                  </div>
+
+                  <div style="display:grid;gap:14px">
+                    <div class="field-group">
+                      <label>
+                        Description
+                        <textarea name="description" rows="5" placeholder="Add a book synopsis…"></textarea>
+                      </label>
+                    </div>
+
+                    <details class="output-drawer" open>
+                      <summary>Output &amp; Destination <span>▾</span></summary>
+                      <div class="output-box">
+                        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+                          <div style="display:flex;gap:6px">
+                            <span class="badge">Convert</span>
+                            <span class="badge">Auto</span>
+                          </div>
+                          <div style="display:flex;gap:5px">
+                            <button type="button" class="primary" style="padding:5px 10px;font-size:12px">M4B</button>
+                            <button type="button" style="padding:5px 10px;font-size:12px">MP3</button>
+                          </div>
+                        </div>
+                        <div style="font-size:12.5px;color:var(--sub)">
+                          Quality: <strong style="color:var(--color)">Adaptive · Balanced</strong>
+                        </div>
+                        <label style="font-size:11.5px;font-weight:700;color:var(--sub);display:grid;gap:4px">
+                          FINAL DESTINATION
+                          <select>
+                            <option>Use default · Audiobookshelf Library (D:\Audiobooks\Library)</option>
+                            <option>Source folder</option>
+                            <option>Browse…</option>
+                          </select>
+                        </label>
+                        <p class="resolved-path" id="resolvedPath"></p>
+                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+                          <button type="button" style="font-size:12px">Book Details…</button>
+                          <button type="button" style="font-size:12px">App defaults</button>
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+              </form>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <!-- Floating Bottom Prototype Switcher -->
+    <nav class="proto-switcher" aria-label="Switch HTML prototype">
+      <a href="book-editor-3-editorial-sheet.html" title="Previous prototype">←</a>
+      <a href="book-editor-1-proportional-studio.html" aria-current="page">1 · Proportional Studio</a>
+      <a href="book-editor-2-adaptive-workbench.html">2 · Resizable Workbench</a>
+      <a href="book-editor-3-editorial-sheet.html">3 · Three-Zone Sheet</a>
+      <a href="book-editor-2-adaptive-workbench.html" title="Next prototype">→</a>
+    </nav>
+
+    <script>
+      const SAMPLES = {
+        long: {
+          title: "The Way of Kings",
+          author: "Brandon Sanderson",
+          narrator: "Michael Kramer, Kate Reading",
+          seriesTitle: "The Stormlight Archive",
+          seriesPart: "1",
+          genre: "Epic Fantasy",
+          year: "2010",
+          publisher: "Macmillan Audio",
+          asin: "B003ZWFO7E",
+          isbn: "9781427208415",
+          bookTags: "Epic Fantasy, Roshar, Knights Radiant, Unabridged",
+          description:
+            "Roshar is a world of stone and storms. Uncanny tempests of incredible power sweep across the rocky terrain so frequently that they have shaped ecology and civilization alike. Animals hide in shells, trees pull in branches, and grass retracts into the soilless ground.\n\nCenturies have passed since the fall of the ten consecrated orders known as the Knights Radiant, yet their Shardblades and Shardplate remain: mystical swords and suits of armor that transform ordinary men into near-invincible warriors.\n\nAcross the shattered plains, four lives converge: Kaladin, a brilliant soldier reduced to slavery on a deadly bridge crew; Shallan, a young scholar plotting a desperate theft; Dalinar Kholin, a highprince haunted by visions of ancient oaths; and Szeth-son-son-Vallano, an assassin bound to weep as he kills."
+        },
+        short: {
+          title: "Project Hail Mary",
+          author: "Andy Weir",
+          narrator: "Ray Porter",
+          seriesTitle: "",
+          seriesPart: "",
+          genre: "Hard Science Fiction",
+          year: "2021",
+          publisher: "Audible Studios",
+          asin: "B08G9PRS1K",
+          isbn: "9780593135204",
+          bookTags: "Sci-Fi, First Contact, Space Survival",
+          description:
+            "Ryland Grace is the sole survivor on a desperate, last-chance interstellar mission—and if he fails, humanity and the Earth itself will perish. Except that right now, he doesn't know that; he can't even remember his own name."
+        },
+        missing: {
+          title: "Disc01_Unknown_Recording",
+          author: "Unknown author",
+          narrator: "",
+          seriesTitle: "",
+          seriesPart: "",
+          genre: "",
+          year: "",
+          publisher: "",
+          asin: "",
+          isbn: "",
+          bookTags: "",
+          description: ""
+        }
+      };
+
+      const state = { ...SAMPLES.long };
+      let descExpanded = false;
+
+      const $ = (id) => document.getElementById(id);
+      const form = $("editorForm");
+      const workspace = $("workspace");
+
+      function paintCover(title, author) {
+        const canvas = $("coverCanvas");
+        const ctx = canvas.getContext("2d");
+        const grad = ctx.createLinearGradient(0, 0, 320, 400);
+        grad.addColorStop(0, "#1d4536");
+        grad.addColorStop(1, "#122b22");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 320, 400);
+        ctx.fillStyle = "rgba(0,0,0,0.24)";
+        ctx.fillRect(0, 0, 24, 400);
+        ctx.strokeStyle = "#d6b981";
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(38, 22, 260, 356);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = "#d6b981";
+        ctx.font = "bold 42px Georgia, serif";
+        ctx.textAlign = "center";
+        const words = (title || "AF").replace(/[^a-zA-Z0-9\s]/g, "").trim().split(/\s+/).filter((w) => !["the", "of", "a", "and"].includes(w.toLowerCase()));
+        const mono = words.length >= 2 ? (words[0][0] + words[1][0]).toUpperCase() : (title || "AF").slice(0, 2).toUpperCase();
+        ctx.beginPath();
+        ctx.arc(168, 145, 48, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillText(mono, 168, 160);
+        ctx.fillStyle = "#f6eed9";
+        ctx.font = "bold 22px Georgia, serif";
+        ctx.fillText((title || "Audiobook").slice(0, 22), 168, 265, 230);
+        ctx.fillStyle = "#d6b981";
+        ctx.font = "600 12px 'Segoe UI', sans-serif";
+        ctx.fillText((author || "").toUpperCase().slice(0, 26), 168, 345, 230);
+      }
+
+      function syncUI() {
+        $("pageTitle").textContent = state.title || "Untitled Book";
+        const hasSeries = state.seriesTitle || state.seriesPart;
+        $("roSeries").textContent = hasSeries
+          ? [state.seriesTitle, state.seriesPart ? `BOOK #${state.seriesPart}` : ""].filter(Boolean).join(" · ").toUpperCase()
+          : "STANDALONE EDITION";
+        $("roAuthor").textContent = state.author || "Unknown author";
+        $("roNarrator").textContent = state.narrator ? `Read by ${state.narrator}` : "Narrator not tagged";
+        $("roEdition").textContent = [state.publisher, state.year].filter(Boolean).join(" · ") || "—";
+        const ids = [state.asin && `ASIN ${state.asin}`, state.isbn && `ISBN ${state.isbn}`].filter(Boolean);
+        $("roIds").textContent = ids.join(" · ") || "None";
+        $("roGenre").textContent = state.genre || "Unspecified";
+
+        const tags = (state.bookTags || "").split(",").map((t) => t.trim()).filter(Boolean);
+        $("roTags").innerHTML = tags.length
+          ? tags.map((t) => `<span class="tag-chip">${t.replace(/</g, "&lt;")}</span>`).join("")
+          : '<span style="color:var(--sub)">No tags</span>';
+
+        const desc = (state.description || "").trim();
+        const descBox = $("descBox");
+        const prose = $("roDescription");
+        const btn = $("descToggleBtn");
+        if (!desc) {
+          prose.innerHTML = '<span class="description-empty">No description found in audio tags. Type one in the editor or click Search Online to fetch a catalog summary.</span>';
+          $("descMeta").textContent = "Missing";
+          descBox.dataset.clamped = "false";
+          btn.hidden = true;
+        } else {
+          prose.textContent = desc;
+          const wordCount = desc.split(/\s+/).length;
+          $("descMeta").textContent = `${wordCount} words`;
+          const needsClamp = desc.length > 260 || desc.includes("\n");
+          descBox.dataset.clamped = String(needsClamp);
+          descBox.dataset.expanded = String(descExpanded);
+          btn.hidden = !needsClamp;
+          btn.setAttribute("aria-expanded", String(descExpanded));
+          btn.textContent = descExpanded ? "Collapse description ▴" : `Show full description (${wordCount} words) ▾`;
+        }
+
+        const cleanAuthor = (state.author || "Unknown Author").replace(/[\\/:*?"<>|]/g, "");
+        const cleanTitle = (state.title || "Untitled").replace(/[\\/:*?"<>|]/g, "");
+        $("resolvedPath").textContent = `D:\\Audiobooks\\Library\\${cleanAuthor}\\${cleanTitle}.m4b`;
+        paintCover(state.title, state.author);
+      }
+
+      function populateForm() {
+        for (const key of Object.keys(state)) {
+          if (form.elements[key]) form.elements[key].value = state[key];
+        }
+      }
+
+      form.addEventListener("input", (e) => {
+        if (!e.target.name) return;
+        state[e.target.name] = e.target.value;
+        syncUI();
+      });
+
+      $("descToggleBtn").addEventListener("click", () => {
+        descExpanded = !descExpanded;
+        syncUI();
+      });
+
+      $("sampleSelect").addEventListener("change", (e) => {
+        Object.assign(state, SAMPLES[e.target.value]);
+        descExpanded = false;
+        populateForm();
+        syncUI();
+      });
+
+      function setTakeover(active) {
+        workspace.dataset.takeover = String(active);
+        $("takeoverBtn").setAttribute("aria-pressed", String(active));
+        $("takeoverLabel").textContent = active ? "Exit full-screen editor" : "Full-screen editor";
+        $("panelTakeoverText").textContent = active ? "⤡ Restore split view" : "⤢ Expand to screen";
+        if (active) setCompactPane("editor");
+      }
+
+      function setCompactPane(pane) {
+        workspace.dataset.compactPane = pane;
+        document.querySelectorAll("[data-pane-btn]").forEach((b) => {
+          b.setAttribute("aria-selected", String(b.dataset.paneBtn === pane));
+        });
+        if (workspace.dataset.takeover === "true" && pane === "overview") {
+          setTakeover(false);
+        }
+        $("compactHint").textContent =
+          pane === "editor" ? "Editor is taking over the workspace" : "Viewing left dossier & chapters";
+      }
+
+      $("takeoverBtn").addEventListener("click", () => setTakeover(workspace.dataset.takeover !== "true"));
+      $("panelTakeoverBtn").addEventListener("click", () => setTakeover(workspace.dataset.takeover !== "true"));
+      document.querySelectorAll("[data-pane-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => setCompactPane(btn.dataset.paneBtn));
+      });
+
+      // Simulated window width buttons
+      document.querySelectorAll("[data-sim-width]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll("[data-sim-width]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+          $("stage").style.maxWidth = btn.dataset.simWidth;
+        });
+      });
+
+      // Theme toggle
+      function toggleTheme() {
+        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        $("themeBtn").textContent = next === "dark" ? "Light mode" : "Dark mode";
+      }
+      $("themeBtn").addEventListener("click", toggleTheme);
+      $("sidebarThemeBtn").addEventListener("click", toggleTheme);
+
+      // Keyboard shortcuts: E toggles full-screen editor, Left/Right switches prototype when not typing
+      document.addEventListener("keydown", (e) => {
+        if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+        if (e.key === "e" || e.key === "E") setTakeover(workspace.dataset.takeover !== "true");
+        if (e.key === "ArrowRight") location.href = "book-editor-2-adaptive-workbench.html";
+        if (e.key === "ArrowLeft") location.href = "book-editor-3-editorial-sheet.html";
+      });
+
+      // Live resize readout so the user can watch the side editor auto-expand!
+      const ro = new ResizeObserver(() => {
+        const stageW = Math.round($("stage").getBoundingClientRect().width);
+        const editorW = Math.round($("editorPanel").getBoundingClientRect().width);
+        $("dimsReadout").textContent = `Stage: ${stageW}px · Side Editor: ${editorW || "hidden"}px`;
+        if (editorW > 0) {
+          $("editorWidthTag").textContent = `${editorW}px (${Math.round((editorW / stageW) * 100)}% of window)`;
+        }
+      });
+      ro.observe($("stage"));
+      ro.observe($("editorPanel"));
+
+      populateForm();
+      syncUI();
+    </script>
+  </body>
+</html>

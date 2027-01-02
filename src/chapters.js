@@ -140,11 +140,49 @@ function chapterFileInfo(file, folder, details = {}) {
 }
 
 function chapterOverview(book, names) {
-  return `<div class="summary"><h2>Chapters</h2>${button("chapters:" + book.id, "Edit chapters", "edit")}</div>
-    <ol class="chapter-preview">${names.slice(0, 8).map((name) =>
-      `<li>${escapeText(name)}</li>`,
-    ).join("")}</ol>
-    ${names.length > 8 ? `<p class="chapter-more">${count(names.length - 8, "more chapter")}</p>` : ""}`;
+  const source = chapterSource(book);
+  const embeddedCount = Number(book.tags?.chapterCount) || 0;
+  const hasTags = Boolean(book.tags);
+  const total = names.length;
+  let state, pill, headline, subtitle;
+  if (source === "Embedded") {
+    state = "true";
+    pill = "Embedded";
+    headline = embeddedCount
+      ? `Embedded chapters · ${count(embeddedCount, "chapter")}`
+      : total
+        ? `Embedded chapters · ${count(total, "chapter")}`
+        : "Embedded chapters";
+    subtitle = "Using chapter markers from source audio";
+  } else if (embeddedCount > 0) {
+    state = "available";
+    pill = "Override active";
+    headline = `Embedded chapters available (${embeddedCount}) · ${count(total, "chapter")}`;
+    subtitle = `Currently using ${displayChapter(source).toLowerCase()}`;
+  } else if (hasTags) {
+    state = "false";
+    pill = "No embedded";
+    headline = `No embedded chapters · ${count(total, "chapter")}`;
+    subtitle = `Using ${displayChapter(source).toLowerCase()}`;
+  } else {
+    state = "pending";
+    pill = "Checking";
+    headline = `Checking embedded chapters… · ${count(total, "chapter")}`;
+    subtitle = `Currently ${displayChapter(source).toLowerCase()}`;
+  }
+  return `<button type="button" class="chapter-launcher" data-do="chapters:${book.id}" data-embedded="${state}" aria-haspopup="dialog">
+    <span class="chapter-launcher-main">
+      <span class="chapter-launcher-icon" aria-hidden="true">${icon("list")}</span>
+      <span class="chapter-launcher-copy">
+        <span class="chapter-launcher-title-row">
+          <strong>${escapeText(headline)}</strong>
+          <span class="chapter-status-pill">${escapeText(pill)}</span>
+        </span>
+        <small>${escapeText(subtitle)}</small>
+      </span>
+    </span>
+    <span class="chapter-launcher-cta">Open Chapter Editor ${icon("next")}</span>
+  </button>`;
 }
 
 function bindChapterDrag(list, scrollArea, move) {

@@ -336,6 +336,8 @@ async function importAudio(mode) {
 function useSolo(book) {
   solo = book;
   editing = null;
+  editorTakeover = false;
+  editorCompactPane = "overview";
   view = "book";
 }
 

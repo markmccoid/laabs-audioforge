@@ -224,72 +224,115 @@ async function inspectSource(book) {
   await refreshBookOutputs(book).catch(() => {});
 }
 
+let descriptionResizeObserver = null;
+let observedDescriptionNode = null;
+
+function updateDescriptionOverflow() {
+  if (typeof document === "undefined" || typeof document.getElementById !== "function")
+    return;
+  const box = document.getElementById("bookDescriptionBox");
+  const prose = document.getElementById("bookDescriptionProse");
+  const toggleBtn = box?.querySelector?.('[data-do="toggleDescription"]');
+  if (!box || !prose || !toggleBtn || !box.dataset) return;
+  if (box.dataset.expanded === "true") {
+    box.dataset.clamped = "false";
+    toggleBtn.hidden = false;
+    toggleBtn.setAttribute?.("aria-expanded", "true");
+    return;
+  }
+  box.dataset.clamped = "true";
+  const scrollHeight = Number(prose.scrollHeight) || 0;
+  const clientHeight = Number(prose.clientHeight) || 0;
+  const overflows = clientHeight > 0 && scrollHeight > clientHeight + 2;
+  box.dataset.clamped = String(overflows);
+  toggleBtn.hidden = !overflows;
+  toggleBtn.setAttribute?.("aria-expanded", "false");
+}
+
+function syncDescriptionOverflow() {
+  if (typeof document === "undefined" || typeof document.getElementById !== "function")
+    return;
+  const prose = document.getElementById("bookDescriptionProse");
+  if (typeof ResizeObserver !== "undefined") {
+    if (!descriptionResizeObserver) {
+      descriptionResizeObserver = new ResizeObserver(() => {
+        updateDescriptionOverflow();
+      });
+    }
+    if (observedDescriptionNode !== prose) {
+      descriptionResizeObserver.disconnect();
+      observedDescriptionNode = prose || null;
+      if (observedDescriptionNode)
+        descriptionResizeObserver.observe(observedDescriptionNode);
+    }
+  }
+  updateDescriptionOverflow();
+}
+
 function showDetails(book) {
   const tags = book.tags;
-  const seriesTitle = book.seriesTitle ?? tags?.seriesTitle ?? "";
-  const seriesPart = book.seriesPart ?? tags?.seriesPart ?? "";
-  const publisher = book.publisher ?? tags?.publisher ?? "";
-  const asin = book.asin ?? tags?.asin ?? "";
-  const isbn = book.isbn ?? tags?.isbn ?? "";
-  const description = book.description ?? tags?.description ?? "";
-  const bookTags = String(book.bookTags ?? "").trim();
-  const identifiers = [
-    asin ? `ASIN ${asin}` : "",
-    isbn ? `ISBN ${isbn}` : "",
+  const publisher = String(book.publisher ?? tags?.publisher ?? "").trim();
+  const year = String(book.year ?? tags?.year ?? "").trim();
+  const asin = String(book.asin ?? tags?.asin ?? "").trim();
+  const isbn = String(book.isbn ?? tags?.isbn ?? "").trim();
+  const description = String(book.description ?? tags?.description ?? "");
+  const trimmedDescription = description.trim();
+  const wordCount = trimmedDescription ? trimmedDescription.split(/\s+/).length : 0;
+  const isExpanded =
+    typeof isDescriptionExpanded === "function" ? isDescriptionExpanded(book) : false;
+
+  const statusHtml = readErrors.has(book)
+    ? `<div class="dossier-alert"><p class="form-error">${escapeText(readErrors.get(book))}</p>${button("retry:" + book.id, "Retry")}</div>`
+    : !tags
+      ? '<p class="dossier-pending"><span class="tech-pill">Reading audio tags…</span></p>'
+      : "";
+
+  const descriptionBody = trimmedDescription
+    ? `<div class="description-viewport"><p class="book-description" id="bookDescriptionProse">${escapeText(description)}</p><div class="description-fade" aria-hidden="true"></div></div>` +
+      `<button type="button" class="desc-toggle" data-do="toggleDescription" aria-expanded="${isExpanded}" ${isExpanded ? "" : "hidden"}>${isExpanded ? "Collapse description ▴" : `Show full description (${count(wordCount, "word")}) ▾`}</button>`
+    : '<p class="description-empty">No description in audio tags. Add one in the editor or use Search Online.</p>';
+
+  const descriptionSection =
+    `<section class="description-box" id="bookDescriptionBox" data-clamped="false" data-expanded="${isExpanded}">` +
+    `<div class="description-head"><small class="description-kicker">DESCRIPTION</small><span class="description-meta">${wordCount ? escapeText(count(wordCount, "word")) : "Not set"}</span></div>` +
+    descriptionBody +
+    "</section>";
+
+  const edition = [publisher, year].filter(Boolean).join(" · ");
+  const identifiers = [asin ? `ASIN ${asin}` : "", isbn ? `ISBN ${isbn}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  const genre = String(
+    typeof settings === "function"
+      ? settings(book).genre
+      : (book.over?.genre ?? book.tags?.genre ?? ""),
+  ).trim();
+  const tagItems =
+    typeof parseBookTags === "function"
+      ? parseBookTags(book.bookTags)
+      : String(book.bookTags || "")
+          .split(/[,;]+/)
+          .map((t) => t.trim())
+          .filter(Boolean);
+
+  const catalogItems = [
+    edition
+      ? `<div><dt>Edition &amp; Publisher</dt><dd>${escapeText(edition)}</dd></div>`
+      : "",
+    identifiers
+      ? `<div><dt>Identifiers</dt><dd>${escapeText(identifiers)}</dd></div>`
+      : "",
+    genre ? `<div><dt>Genre</dt><dd>${escapeText(genre)}</dd></div>` : "",
+    tagItems.length
+      ? `<div><dt>Tags</dt><dd><div class="tag-list">${tagItems.map((t) => `<span class="tag-chip">${escapeText(t)}</span>`).join("")}</div></dd></div>`
+      : "",
   ].filter(Boolean);
-  const metadata = [
-    seriesTitle || seriesPart
-      ? '<p class="book-metadata"><small>SERIES</small>' +
-        escapeText(
-          [seriesTitle, seriesPart ? `#${seriesPart}` : ""].filter(Boolean).join(" "),
-        ) +
-        "</p>"
-      : "",
-    bookTags
-      ? '<p class="book-metadata"><small>TAGS</small>' +
-        escapeText(bookTags) +
-        "</p>"
-      : "",
-    publisher || identifiers.length
-      ? '<p class="book-metadata"><small>EDITION</small>' +
-        escapeText([publisher, ...identifiers].filter(Boolean).join(" · ")) +
-        "</p>"
-      : "",
-    description
-      ? '<p class="book-description">' + escapeText(description) + "</p>"
-      : "",
-  ].join("");
-  if (readErrors.has(book))
-    return (
-      '<p class="form-error">' +
-      escapeText(readErrors.get(book)) +
-      "</p>" +
-      button("retry:" + book.id, "Retry") +
-      metadata
-    );
-  if (!tags) return metadata + "<p>Reading audio tags…</p>";
-  const duration = Math.round(tags.duration / 60);
-  const facts = [
-    duration ? Math.floor(duration / 60) + "h " + (duration % 60) + "m" : "",
-    book.year ?? tags.year,
-    tags.chapterCount ? count(tags.chapterCount, "embedded chapter") : "",
-    book.coverPath
-      ? "Custom cover"
-      : coverSources.get(book) === "embedded"
-        ? "Embedded artwork"
-        : coverSources.get(book) === "folder"
-          ? "Folder artwork"
-          : "",
-  ];
-  return (
-    "<p>" +
-    escapeText(facts.filter(Boolean).join(" · ")) +
-    "</p>" +
-    ((book.narrator ?? tags.narrator)
-      ? "<p>Read by " + escapeText(book.narrator ?? tags.narrator) + "</p>"
-      : "") +
-    metadata
-  );
+
+  const catalogHtml = catalogItems.length
+    ? `<dl class="catalog-dl">${catalogItems.join("")}</dl>`
+    : "";
+
+  return statusHtml + descriptionSection + catalogHtml;
 }
 
 function companionList(book) {
